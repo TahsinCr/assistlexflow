@@ -1,0 +1,253 @@
+{
+  "context": 16384,
+  "device": "CUDA0",
+  "micro": null,
+  "models": [
+    {
+      "label": "qwen-4b-mtp",
+      "model_path": "/home/tahsincr/.lmstudio/models/unsloth/Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_K_S.gguf",
+      "suites": {
+        "quality-stress": {
+          "runs": [
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 1276,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 2683.273,
+              "prompt_tokens": 1276,
+              "round": 1,
+              "total_ms": 5170.349762
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "detail": "content=İstanbul",
+              "eval_prompt_tokens": 1261,
+              "mode": "direct_default",
+              "ok": false,
+              "opt_us": 0,
+              "prefill_ms": 2390.897,
+              "prompt_tokens": 1261,
+              "round": 1,
+              "total_ms": 2561.260295
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 53,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 315.701,
+              "prompt_tokens": 53,
+              "round": 1,
+              "total_ms": 2877.995891
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 5169,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 9080.91,
+              "prompt_tokens": 5169,
+              "round": 1,
+              "total_ms": 9480.966114
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 1196,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 154,
+              "prefill_ms": 2367.568,
+              "prompt_tokens": 1196,
+              "round": 1,
+              "total_ms": 5074.945483
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "detail": "content=İstanbul",
+              "eval_prompt_tokens": 1181,
+              "mode": "opt_quality",
+              "ok": false,
+              "opt_us": 106,
+              "prefill_ms": 2270.571,
+              "prompt_tokens": 1181,
+              "round": 1,
+              "total_ms": 2441.367826
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 53,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 8,
+              "prefill_ms": 302.575,
+              "prompt_tokens": 53,
+              "round": 1,
+              "total_ms": 2581.660574
+            },
+            {
+              "bytes_saved": 8395,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 2028,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 344,
+              "prefill_ms": 3738.803,
+              "prompt_tokens": 2028,
+              "round": 1,
+              "total_ms": 4127.948567
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 1196,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 141,
+              "prefill_ms": 2317.834,
+              "prompt_tokens": 1196,
+              "round": 2,
+              "total_ms": 4874.200354
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 1181,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 102,
+              "prefill_ms": 2264.643,
+              "prompt_tokens": 1181,
+              "round": 2,
+              "total_ms": 2436.294571
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 53,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 9,
+              "prefill_ms": 297.981,
+              "prompt_tokens": 53,
+              "round": 2,
+              "total_ms": 2620.140622
+            },
+            {
+              "bytes_saved": 8395,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 2028,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 107,
+              "prefill_ms": 3762.304,
+              "prompt_tokens": 2028,
+              "round": 2,
+              "total_ms": 4187.490258
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 1276,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 2446.264,
+              "prompt_tokens": 1276,
+              "round": 2,
+              "total_ms": 5021.971879
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 1261,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 2405.165,
+              "prompt_tokens": 1261,
+              "round": 2,
+              "total_ms": 2579.198055
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 53,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 319.005,
+              "prompt_tokens": 53,
+              "round": 2,
+              "total_ms": 2953.722353
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 5169,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 9138.098,
+              "prompt_tokens": 5169,
+              "round": 2,
+              "total_ms": 9604.915239
+            }
+          ],
+          "streams_aborted_repetition": 0,
+          "summary": {
+            "direct_default": {
+              "median_bytes_saved": 0.0,
+              "median_cached_tokens": 0.0,
+              "median_eval_prompt_tokens": 1268.5,
+              "median_opt_us": 0.0,
+              "median_prefill_ms": 2425.7145,
+              "median_prompt_tokens": 1268.5,
+              "median_total_ms": 3987.847116,
+              "passed": 7,
+              "trials": 8
+            },
+            "opt_quality": {
+              "median_bytes_saved": 168.0,
+              "median_cached_tokens": 0.0,
+              "median_eval_prompt_tokens": 1188.5,
+              "median_opt_us": 106.5,
+              "median_prefill_ms": 2294.2025,
+              "median_prompt_tokens": 1188.5,
+              "median_total_ms": 3374.0445945,
+              "passed": 7,
+              "trials": 8
+            }
+          }
+        }
+      }
+    }
+  ],
+  "rounds": 2
+}

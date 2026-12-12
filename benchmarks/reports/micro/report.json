@@ -1,0 +1,158 @@
+{
+  "context": 16384,
+  "device": "CUDA0",
+  "micro": {
+    "concurrent_sse": {
+      "streams": 8,
+      "streams_per_sec": 8314.53555420121,
+      "succeeded": 80,
+      "total_ms": 9.621704,
+      "total_requests": 80
+    },
+    "optimizer": [
+      {
+        "bytes_in": 4996,
+        "bytes_out": 4996,
+        "iterations": 500,
+        "p50_us": 0.435,
+        "p95_us": 0.44405,
+        "p99_us": 0.518,
+        "profile": "passthrough",
+        "size_bucket": "1KB",
+        "throughput_mb_s": 10953.00433279454
+      },
+      {
+        "bytes_in": 4996,
+        "bytes_out": 4512,
+        "iterations": 500,
+        "p50_us": 47.5175,
+        "p95_us": 59.2265,
+        "p99_us": 71.97007999999997,
+        "profile": "compact_only",
+        "size_bucket": "1KB",
+        "throughput_mb_s": 100.26951933004945
+      },
+      {
+        "bytes_in": 4996,
+        "bytes_out": 3428,
+        "iterations": 500,
+        "p50_us": 244.64049999999997,
+        "p95_us": 301.95759999999996,
+        "p99_us": 398.80414999999965,
+        "profile": "full_pipeline",
+        "size_bucket": "1KB",
+        "throughput_mb_s": 19.47574863837192
+      },
+      {
+        "bytes_in": 24200,
+        "bytes_out": 24200,
+        "iterations": 250,
+        "p50_us": 1.185,
+        "p95_us": 1.21855,
+        "p99_us": 1.2450999999999999,
+        "profile": "passthrough",
+        "size_bucket": "16KB",
+        "throughput_mb_s": 19475.88055445675
+      },
+      {
+        "bytes_in": 24200,
+        "bytes_out": 16940,
+        "iterations": 250,
+        "p50_us": 309.522,
+        "p95_us": 328.88205000000005,
+        "p99_us": 339.27445,
+        "profile": "compact_only",
+        "size_bucket": "16KB",
+        "throughput_mb_s": 74.56309553773642
+      },
+      {
+        "bytes_in": 24200,
+        "bytes_out": 6630,
+        "iterations": 250,
+        "p50_us": 162.9345,
+        "p95_us": 358.9507,
+        "p99_us": 403.31823999999995,
+        "profile": "full_pipeline",
+        "size_bucket": "16KB",
+        "throughput_mb_s": 141.64537563886867
+      },
+      {
+        "bytes_in": 160155,
+        "bytes_out": 160155,
+        "iterations": 60,
+        "p50_us": 2.916,
+        "p95_us": 2.942,
+        "p99_us": 2.9488700000000003,
+        "profile": "passthrough",
+        "size_bucket": "128KB",
+        "throughput_mb_s": 52378.50142113956
+      },
+      {
+        "bytes_in": 160155,
+        "bytes_out": 104979,
+        "iterations": 60,
+        "p50_us": 678.569,
+        "p95_us": 719.1878499999997,
+        "p99_us": 923.7020599999998,
+        "profile": "compact_only",
+        "size_bucket": "128KB",
+        "throughput_mb_s": 225.08500999020436
+      },
+      {
+        "bytes_in": 160155,
+        "bytes_out": 29541,
+        "iterations": 60,
+        "p50_us": 590.7635,
+        "p95_us": 784.20695,
+        "p99_us": 826.3170099999999,
+        "profile": "full_pipeline",
+        "size_bucket": "128KB",
+        "throughput_mb_s": 258.5395173263801
+      },
+      {
+        "bytes_in": 1257405,
+        "bytes_out": 1257405,
+        "iterations": 15,
+        "p50_us": 46.585,
+        "p95_us": 49.9819,
+        "p99_us": 50.364380000000004,
+        "profile": "passthrough",
+        "size_bucket": "1MB",
+        "throughput_mb_s": 25741.222578529585
+      },
+      {
+        "bytes_in": 1257405,
+        "bytes_out": 815997,
+        "iterations": 15,
+        "p50_us": 9117.764,
+        "p95_us": 19474.517999999996,
+        "p99_us": 19519.1612,
+        "profile": "compact_only",
+        "size_bucket": "1MB",
+        "throughput_mb_s": 131.51852294277424
+      },
+      {
+        "bytes_in": 1257405,
+        "bytes_out": 215475,
+        "iterations": 15,
+        "p50_us": 9536.342,
+        "p95_us": 11582.0185,
+        "p99_us": 11850.0205,
+        "profile": "full_pipeline",
+        "size_bucket": "1MB",
+        "throughput_mb_s": 125.74578950931088
+      }
+    ],
+    "relay_overhead": {
+      "added_p50_us": 522.316,
+      "added_p95_us": 595.1802,
+      "direct_p50_us": 240.788,
+      "direct_p95_us": 402.26645,
+      "iterations": 200,
+      "relay_p50_us": 763.104,
+      "relay_p95_us": 997.4466500000001
+    }
+  },
+  "models": [],
+  "rounds": 2
+}

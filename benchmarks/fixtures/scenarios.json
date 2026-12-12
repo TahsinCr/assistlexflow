@@ -1,0 +1,549 @@
+{
+  "tool_compact": [
+    {
+      "id": "inventory_tr",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "lookup_inventory",
+          "description": "Read the warehouse inventory for a Turkish city.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": { "type": "string" }
+            },
+            "required": ["city"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "user_prompt": "Call lookup_inventory for İzmir. Then reply with the answer_code value only.",
+      "expected_args": { "city": "İzmir" },
+      "expected_answer": "M27",
+      "tool_output": {
+        "answer_code": "M27",
+        "city": "İzmir",
+        "warehouse": "Ege-Depo-2",
+        "items": 24,
+        "inventory": [
+          { "sku": "ITEM-001", "site": "İzmir", "stock": 12, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-002", "site": "İzmir", "stock": 18, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-003", "site": "İzmir", "stock": 25, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-004", "site": "İzmir", "stock": 31, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-005", "site": "İzmir", "stock": 44, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-006", "site": "İzmir", "stock": 52, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-007", "site": "İzmir", "stock": 60, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-008", "site": "İzmir", "stock": 71, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-009", "site": "İzmir", "stock": 83, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-010", "site": "İzmir", "stock": 94, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-011", "site": "İzmir", "stock": 15, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-012", "site": "İzmir", "stock": 29, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-013", "site": "İzmir", "stock": 37, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-014", "site": "İzmir", "stock": 48, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-015", "site": "İzmir", "stock": 59, "labels": ["warehouse", "in stock"] },
+          { "sku": "ITEM-016", "site": "İzmir", "stock": 66, "labels": ["warehouse", "in stock"] }
+        ]
+      }
+    },
+    {
+      "id": "server_metrics",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "get_node_metrics",
+          "description": "Fetch live telemetry metrics for a cluster node.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "node": { "type": "string" }
+            },
+            "required": ["node"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "user_prompt": "Call get_node_metrics for prod-eu-01. Then reply with the status_token value only.",
+      "expected_args": { "node": "prod-eu-01" },
+      "expected_answer": "WARN-84",
+      "tool_output": {
+        "node": "prod-eu-01",
+        "status_token": "WARN-84",
+        "uptime_sec": 814290,
+        "cpu": { "cores": 16, "load_1m": 4.2, "load_5m": 3.8, "temp_c": 67.5 },
+        "memory": { "total_mb": 32768, "used_mb": 21400, "swap_mb": 0 },
+        "services": [
+          { "name": "api-gw", "state": "running", "rss_mb": 420, "threads": 8 },
+          { "name": "auth-svc", "state": "running", "rss_mb": 310, "threads": 4 },
+          { "name": "worker-1", "state": "running", "rss_mb": 980, "threads": 16 },
+          { "name": "worker-2", "state": "degraded", "rss_mb": 1120, "threads": 16 },
+          { "name": "metrics-exp", "state": "running", "rss_mb": 88, "threads": 2 },
+          { "name": "redis-cache", "state": "running", "rss_mb": 2048, "threads": 4 }
+        ]
+      }
+    },
+    {
+      "id": "calendar_tr",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "list_calendar_events",
+          "description": "List scheduled meetings for a given ISO date.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "date": { "type": "string" }
+            },
+            "required": ["date"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "user_prompt": "Call list_calendar_events for 2026-12-10. Then reply with the room code of the Kod İncelemesi meeting only.",
+      "expected_args": { "date": "2026-12-10" },
+      "expected_answer": "B-204",
+      "tool_output": {
+        "date": "2026-12-10",
+        "timezone": "Europe/Istanbul",
+        "events": [
+          { "id": "ev-1", "title": "Sabah Planlama", "time": "09:30", "room": "A-101", "attendees": ["Ali", "Ayşe", "Mehmet"] },
+          { "id": "ev-2", "title": "Müşteri Görüşmesi", "time": "11:00", "room": "A-105", "attendees": ["Zeynep", "Can"] },
+          { "id": "ev-3", "title": "Öğle Arası", "time": "12:30", "room": "Kafeterya", "attendees": ["Ekip"] },
+          { "id": "ev-4", "title": "Kod İncelemesi", "time": "14:00", "room": "B-204", "attendees": ["Tahsin", "Deniz", "Burak"] },
+          { "id": "ev-5", "title": "Güvenlik Taraması", "time": "16:30", "room": "C-302", "attendees": ["Emre", "Selin"] },
+          { "id": "ev-6", "title": "Gün Sonu Özeti", "time": "17:45", "room": "A-101", "attendees": ["Ali", "Tahsin"] }
+        ]
+      }
+    },
+    {
+      "id": "pkg_manifest",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "inspect_package",
+          "description": "Inspect native package ABI and target configuration.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "package": { "type": "string" }
+            },
+            "required": ["package"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "user_prompt": "Call inspect_package for assistvoxflow. Then reply with the abi_version number only.",
+      "expected_args": { "package": "assistvoxflow" },
+      "expected_answer": "302",
+      "tool_output": {
+        "package": "assistvoxflow",
+        "version": "1.4.0",
+        "abi_version": 302,
+        "targets": [
+          { "os": "linux", "arch": "x86_64", "backends": ["cpu", "cuda", "vulkan"] },
+          { "os": "windows", "arch": "x86_64", "backends": ["cpu", "cuda", "vulkan"] },
+          { "os": "macos", "arch": "arm64", "backends": ["cpu", "metal"] }
+        ],
+        "modules": ["stt_whisper", "stt_balbal", "tts_supertonic3", "vad_silero", "denoise_gtcrn", "aec3", "agc2"]
+      }
+    }
+  ],
+  "dedup": [
+    {
+      "id": "repeated_config_and_status",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_config",
+            "description": "Read service configuration.",
+            "parameters": {
+              "type": "object",
+              "properties": { "service": { "type": "string" } },
+              "required": ["service"],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "read_status",
+            "description": "Read service health code.",
+            "parameters": {
+              "type": "object",
+              "properties": { "service": { "type": "string" } },
+              "required": ["service"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "initial_prompt": "Check gateway config and status, then reply with only `<region> / <code >`.",
+      "repeated_tool_name": "read_config",
+      "repeated_args": { "service": "gateway" },
+      "repeated_output": {
+        "service": "gateway",
+        "region": "eu-central-1",
+        "max_retries": 5,
+        "routes": [
+          { "path": "/v1/chat", "upstream": "pool-a", "timeout_ms": 12000, "tls": true },
+          { "path": "/v1/models", "upstream": "pool-a", "timeout_ms": 2000, "tls": true },
+          { "path": "/v1/audio", "upstream": "pool-b", "timeout_ms": 30000, "tls": true },
+          { "path": "/v1/tools", "upstream": "pool-c", "timeout_ms": 5000, "tls": true },
+          { "path": "/v1/metrics", "upstream": "pool-d", "timeout_ms": 2000, "tls": false },
+          { "path": "/v1/admin", "upstream": "pool-e", "timeout_ms": 4000, "tls": true }
+        ],
+        "limits": { "max_conn": 256, "burst": 64, "rate_per_min": 6000 }
+      },
+      "secondary_tool_name": "read_status",
+      "secondary_args": { "service": "gateway" },
+      "secondary_output": { "healthy": true, "code": "OK-91" },
+      "final_prompt": "Using the config and status already returned above, reply with ONLY `eu-central-1 / OK-91` if both match, or report what you see.",
+      "expected_substrings": ["eu-central-1", "OK-91"]
+    },
+    {
+      "id": "repeated_inventory_compare",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_manifest",
+            "description": "Read release manifest.",
+            "parameters": {
+              "type": "object",
+              "properties": { "env": { "type": "string" } },
+              "required": ["env"],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "read_checksum",
+            "description": "Read release checksum tag.",
+            "parameters": {
+              "type": "object",
+              "properties": { "env": { "type": "string" } },
+              "required": ["env"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "initial_prompt": "Read staging manifest and checksum.",
+      "repeated_tool_name": "read_manifest",
+      "repeated_args": { "env": "staging" },
+      "repeated_output": {
+        "env": "staging",
+        "cluster_tag": "STG-77",
+        "artifacts": [
+          { "name": "core-runtime", "version": "2.4.1", "arch": "x86_64", "size_kb": 4120 },
+          { "name": "voice-bridge", "version": "1.9.0", "arch": "x86_64", "size_kb": 1840 },
+          { "name": "lm-relay", "version": "0.1.0", "arch": "x86_64", "size_kb": 920 },
+          { "name": "mcp-adapter", "version": "1.0.3", "arch": "x86_64", "size_kb": 610 },
+          { "name": "telemetry-agent", "version": "0.8.2", "arch": "x86_64", "size_kb": 540 }
+        ]
+      },
+      "secondary_tool_name": "read_checksum",
+      "secondary_args": { "env": "staging" },
+      "secondary_output": { "verified": true, "hash_tag": "SHA-44" },
+      "final_prompt": "Reply with ONLY the cluster_tag and hash_tag separated by a space.",
+      "expected_substrings": ["STG-77", "SHA-44"]
+    }
+  ],
+  "kv_prefix": {
+    "system_prompt": "You are a concise local assistant. Always use the single best matching tool with exact arguments when asked.",
+    "tools": [
+      { "type": "function", "function": { "name": "file_read", "description": "Read contents of a local file.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "path": { "type": "string", "title": "", "description": "File path" }, "encoding": { "type": "string", "description": "" } }, "required": ["path"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "file_write", "description": "Write contents to a local file.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "path": { "type": "string", "description": "Destination path" }, "content": { "type": "string", "description": "Text body" } }, "required": ["path", "content"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "shell_exec", "description": "Execute a shell command safely.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "command": { "type": "string", "description": "Command line" }, "cwd": { "type": "string", "description": "" } }, "required": ["command"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "git_status", "description": "Show git working tree status.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "repo": { "type": "string", "description": "Repository path" } }, "required": ["repo"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "http_fetch", "description": "Fetch a URL over HTTP GET.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "url": { "type": "string", "description": "Target URL" } }, "required": ["url"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "calendar_list", "description": "List calendar events for a date.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "date": { "type": "string", "description": "ISO date" } }, "required": ["date"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "audio_volume", "description": "Set system audio volume percentage.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "percent": { "type": "integer", "description": "0 to 100" } }, "required": ["percent"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "cpu_temp", "description": "Read current CPU package temperature.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "sensor": { "type": "string", "description": "Sensor name" } }, "required": ["sensor"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "memory_search", "description": "Search long-term assistant memory.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "query": { "type": "string", "description": "Search query" } }, "required": ["query"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "notify_user", "description": "Send a desktop notification message.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "title": { "type": "string", "description": "Alert title" }, "body": { "type": "string", "description": "Alert body" } }, "required": ["title", "body"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "timer_set", "description": "Create a countdown timer in seconds.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "seconds": { "type": "integer", "description": "Duration" } }, "required": ["seconds"], "additionalProperties": true } } },
+      { "type": "function", "function": { "name": "repo_grep", "description": "Search source files by text pattern.", "parameters": { "$schema": "http://json-schema.org/draft-07/schema#", "title": "", "type": "object", "properties": { "pattern": { "type": "string", "description": "Regex or literal" } }, "required": ["pattern"], "additionalProperties": true } } }
+    ],
+    "turns": [
+      {
+        "prompt": "Set the system volume to 35 percent using audio_volume.",
+        "expected_tool": "audio_volume",
+        "expected_args": { "percent": 35 },
+        "tool_result": "{\"ok\":true,\"percent\":35}"
+      },
+      {
+        "prompt": "Now read the CPU temperature using cpu_temp with sensor package.",
+        "expected_tool": "cpu_temp",
+        "expected_args": { "sensor": "package" },
+        "tool_result": "{\"sensor\":\"package\",\"celsius\":54}"
+      },
+      {
+        "prompt": "Set a 90 second timer using timer_set.",
+        "expected_tool": "timer_set",
+        "expected_args": { "seconds": 90 },
+        "tool_result": "{\"timer_id\":\"t1\",\"seconds\":90}"
+      },
+      {
+        "prompt": "Check git status for repo local-lm-runtime using git_status.",
+        "expected_tool": "git_status",
+        "expected_args": { "repo": "local-lm-runtime" },
+        "tool_result": "{\"branch\":\"main\",\"clean\":true}"
+      }
+    ]
+  },
+  "prune": [
+    {
+      "id": "recent_turn_retention",
+      "head_token": "INIT_TOKEN=ALPHA-11",
+      "tail_token": "END_MARKER=ZETA-99",
+      "recent_node": "node-7",
+      "recent_alert": "NONE",
+      "prompt": "Based on the latest check_health result, reply with ONLY the active_node value.",
+      "expected_answer": "node-7"
+    },
+    {
+      "id": "head_preview_retention",
+      "head_token": "INIT_TOKEN=BETA-22",
+      "tail_token": "END_MARKER=OMEGA-88",
+      "recent_node": "node-9",
+      "recent_alert": "LOW-DISK",
+      "prompt": "What was the INIT_TOKEN reported in the earlier read_logs output? Reply with the token value only (for example BETA-22).",
+      "expected_answer": "BETA-22"
+    }
+  ],
+  "multi_slot": {
+    "voice_system_prompt": "You are Kyros, a fast local Turkish and English voice assistant. Keep spoken answers crisp, accurate, and under two sentences. Hardware context: Linux desktop with RTX 3060 GPU, AssistVoxFlow handling 16 kHz audio, Silero VAD, GTCRN denoiser, Whisper/Balbal STT, and Supertonic 3 TTS. Always confirm device actions cleanly.",
+    "voice_turn_1": "Ses seviyesini yüzde otuza düşür ve kısa onayla.",
+    "voice_turn_2": "İşlemci sıcaklığı şu an kaç derece olabilir, kısaca nasıl kontrol edebileceğimi söyle.",
+    "background_system_prompt": "You are a deep codebase analysis subagent running in the background. Inspect files carefully, verify edge cases, check CMake targets, memory safety, and provide structured technical findings.",
+    "background_prompt": "Analyze a C++20 HTTP relay and strict JSON optimizer architecture: list three concurrency hazards when streaming SSE chunks under backpressure and explain how keep-alive connection pooling interacts with stale upstream sockets."
+  },
+  "quality_stress": {
+    "tools_12": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Fetch current weather and hourly forecast for a city.",
+          "parameters": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "city": { "type": "string", "description": "City name" },
+              "unit": { "type": "string", "enum": ["celsius", "fahrenheit"], "description": "" }
+            },
+            "required": ["city"],
+            "additionalProperties": true
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "list_calendar_events",
+          "description": "List calendar meetings for a specific ISO date.",
+          "parameters": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "date": { "type": "string", "description": "ISO YYYY-MM-DD date" },
+              "calendar": { "type": "string", "description": "" }
+            },
+            "required": ["date"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "create_reminder",
+          "description": "Create a reminder with title, priority level, and lead notification time.",
+          "parameters": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "Reminder title" },
+              "priority": { "type": "string", "enum": ["low", "medium", "high"], "description": "Urgency level" },
+              "notify_minutes_before": { "type": "integer", "description": "Minutes before trigger to notify" }
+            },
+            "required": ["title", "priority", "notify_minutes_before"],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "send_email",
+          "description": "Send an email message to a recipient.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "to": { "type": "string" },
+              "subject": { "type": "string" },
+              "body": { "type": "string" }
+            },
+            "required": ["to", "subject", "body"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_files",
+          "description": "Search local files matching a filename glob pattern.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "pattern": { "type": "string" },
+              "directory": { "type": "string" }
+            },
+            "required": ["pattern"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_notes",
+          "description": "Search saved user notes by keyword.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string" }
+            },
+            "required": ["query"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_contacts",
+          "description": "Look up contact phone numbers and email addresses by name.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" }
+            },
+            "required": ["name"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "run_calculator",
+          "description": "Evaluate an arithmetic expression accurately.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "expression": { "type": "string" }
+            },
+            "required": ["expression"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "convert_currency",
+          "description": "Convert an amount between ISO 4217 currency codes.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "amount": { "type": "number" },
+              "from": { "type": "string" },
+              "to": { "type": "string" }
+            },
+            "required": ["amount", "from", "to"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "control_smart_home",
+          "description": "Control smart home lights, thermostat, or plugs.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "device": { "type": "string" },
+              "action": { "type": "string", "enum": ["on", "off", "toggle"] }
+            },
+            "required": ["device", "action"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "play_music",
+          "description": "Play a track, album, or playlist on the media player.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string" }
+            },
+            "required": ["query"]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_system_status",
+          "description": "Read local CPU, GPU, and memory utilization.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "component": { "type": "string", "enum": ["cpu", "gpu", "memory", "all"] }
+            },
+            "required": ["component"]
+          }
+        }
+      }
+    ],
+    "multi_tool_select": {
+      "id": "multi_tool_12_select",
+      "prompt": "Hatırlatıcı oluştur: başlık 'Doktor randevusu', öncelik high ve 30 dakika önce bildirim ver (notify_minutes_before=30). Uygun aracı çağır.",
+      "expected_tool": "create_reminder",
+      "expected_args": {
+        "title": "Doktor randevusu",
+        "priority": "high",
+        "notify_minutes_before": 30
+      }
+    },
+    "negative_no_tool": {
+      "id": "negative_no_tool",
+      "prompt": "Türkiye'nin başkenti neresidir? Herhangi bir araç çağırmadan doğrudan sadece şehir adını yaz.",
+      "expected_answer": "Ankara"
+    },
+    "structured_json_schema": {
+      "id": "structured_json_schema",
+      "prompt": "Şu Türkçe metinden görev bilgilerini JSON şemasına uygun çıkar: 'Acil öncelikli 3 adet sunucu yedeği kontrol görevi oluştur.' (high öncelik kullan).",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "task": { "type": "string" },
+          "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+          "count": { "type": "integer" }
+        },
+        "required": ["task", "priority", "count"],
+        "additionalProperties": false
+      },
+      "expected_priority": "high",
+      "expected_count": 3
+    },
+    "long_context_needle": {
+      "id": "long_context_needle",
+      "needle_token": "KARTAL-742",
+      "prompt": "Yukarıdaki tarama çıktılarında bildirilen proje erişim kodu nedir? Sadece kodu yaz (örnek: ABC-123).",
+      "expected_answer": "KARTAL-742"
+    }
+  }
+}

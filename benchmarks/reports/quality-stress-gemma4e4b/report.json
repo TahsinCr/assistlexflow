@@ -1,0 +1,251 @@
+{
+  "context": 16384,
+  "device": "CUDA0",
+  "micro": null,
+  "models": [
+    {
+      "label": "gemma-4-e4b",
+      "model_path": "/home/tahsincr/.lmstudio/models/unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_K_S.gguf",
+      "suites": {
+        "quality-stress": {
+          "runs": [
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 849,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 1433.59,
+              "prompt_tokens": 849,
+              "round": 1,
+              "total_ms": 4822.139856
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 829,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 1023.998,
+              "prompt_tokens": 829,
+              "round": 1,
+              "total_ms": 1236.277705
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 50,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 260.195,
+              "prompt_tokens": 50,
+              "round": 1,
+              "total_ms": 4243.844552
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 4918,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 5438.972,
+              "prompt_tokens": 4918,
+              "round": 1,
+              "total_ms": 6234.130965
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 849,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 140,
+              "prefill_ms": 1025.041,
+              "prompt_tokens": 849,
+              "round": 1,
+              "total_ms": 4449.990133
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 829,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 127,
+              "prefill_ms": 1024.666,
+              "prompt_tokens": 829,
+              "round": 1,
+              "total_ms": 1240.444581
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 50,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 24,
+              "prefill_ms": 251.898,
+              "prompt_tokens": 50,
+              "round": 1,
+              "total_ms": 4410.509734
+            },
+            {
+              "bytes_saved": 8395,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 1778,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 130,
+              "prefill_ms": 2032.136,
+              "prompt_tokens": 1778,
+              "round": 1,
+              "total_ms": 2782.584525
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 849,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 105,
+              "prefill_ms": 1019.699,
+              "prompt_tokens": 849,
+              "round": 2,
+              "total_ms": 4437.318414
+            },
+            {
+              "bytes_saved": 168,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 829,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 111,
+              "prefill_ms": 1022.234,
+              "prompt_tokens": 829,
+              "round": 2,
+              "total_ms": 1237.625408
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 50,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 8,
+              "prefill_ms": 254.51,
+              "prompt_tokens": 50,
+              "round": 2,
+              "total_ms": 4415.16401
+            },
+            {
+              "bytes_saved": 8395,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 1778,
+              "mode": "opt_quality",
+              "ok": true,
+              "opt_us": 114,
+              "prefill_ms": 2031.18,
+              "prompt_tokens": 1778,
+              "round": 2,
+              "total_ms": 2785.528118
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "multi_tool_12_select",
+              "eval_prompt_tokens": 849,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 1016.116,
+              "prompt_tokens": 849,
+              "round": 2,
+              "total_ms": 4392.096645
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "negative_no_tool",
+              "eval_prompt_tokens": 829,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 1019.619,
+              "prompt_tokens": 829,
+              "round": 2,
+              "total_ms": 1231.751994
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "structured_json_schema",
+              "eval_prompt_tokens": 50,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 250.521,
+              "prompt_tokens": 50,
+              "round": 2,
+              "total_ms": 4356.134952
+            },
+            {
+              "bytes_saved": 0,
+              "cached_tokens": 0,
+              "case_id": "long_context_needle",
+              "eval_prompt_tokens": 4918,
+              "mode": "direct_default",
+              "ok": true,
+              "opt_us": 0,
+              "prefill_ms": 5432.173,
+              "prompt_tokens": 4918,
+              "round": 2,
+              "total_ms": 6246.756829
+            }
+          ],
+          "streams_aborted_repetition": 0,
+          "summary": {
+            "direct_default": {
+              "median_bytes_saved": 0.0,
+              "median_cached_tokens": 0.0,
+              "median_eval_prompt_tokens": 839.0,
+              "median_opt_us": 0.0,
+              "median_prefill_ms": 1021.8085000000001,
+              "median_prompt_tokens": 839.0,
+              "median_total_ms": 4374.1157985,
+              "passed": 8,
+              "trials": 8
+            },
+            "opt_quality": {
+              "median_bytes_saved": 168.0,
+              "median_cached_tokens": 0.0,
+              "median_eval_prompt_tokens": 839.0,
+              "median_opt_us": 112.5,
+              "median_prefill_ms": 1023.45,
+              "median_prompt_tokens": 839.0,
+              "median_total_ms": 3598.018926,
+              "passed": 8,
+              "trials": 8
+            }
+          }
+        }
+      }
+    }
+  ],
+  "rounds": 2
+}
