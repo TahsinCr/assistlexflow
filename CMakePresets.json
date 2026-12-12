@@ -1,0 +1,130 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "release",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "OFF",
+        "GGML_CUDA": "OFF",
+        "GGML_METAL": "OFF",
+        "GGML_VULKAN": "OFF",
+        "ASSISTLEXFLOW_BUILD_TESTS": "ON",
+        "ASSISTLEXFLOW_BUILD_BENCHMARKS": "ON"
+      }
+    },
+    {
+      "name": "cpu",
+      "inherits": "release"
+    },
+    {
+      "name": "cuda",
+      "inherits": "release",
+      "cacheVariables": {
+        "GGML_CUDA": "ON"
+      }
+    },
+    {
+      "name": "vulkan",
+      "inherits": "release",
+      "cacheVariables": {
+        "GGML_VULKAN": "ON"
+      }
+    },
+    {
+      "name": "metal",
+      "inherits": "release",
+      "cacheVariables": {
+        "GGML_METAL": "ON"
+      }
+    },
+    {
+      "name": "sdk",
+      "inherits": "release",
+      "cacheVariables": {
+        "ALF_BUILD_SHARED": "ON",
+        "ALF_BUILD_LLAMA": "OFF",
+        "ALF_ENABLE_NODE_BINDING": "ON",
+        "ASSISTLEXFLOW_BUILD_BENCHMARKS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "cpu",
+      "configurePreset": "cpu",
+      "targets": [
+        "llama-server",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_bench"
+      ]
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda",
+      "targets": [
+        "llama-server",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_bench"
+      ]
+    },
+    {
+      "name": "vulkan",
+      "configurePreset": "vulkan",
+      "targets": [
+        "llama-server",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_bench"
+      ]
+    },
+    {
+      "name": "metal",
+      "configurePreset": "metal",
+      "targets": [
+        "llama-server",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_bench"
+      ]
+    },
+    {
+      "name": "sdk",
+      "configurePreset": "sdk",
+      "targets": [
+        "assistlexflow",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_node"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "cpu",
+      "configurePreset": "cpu",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sdk",
+      "configurePreset": "sdk",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

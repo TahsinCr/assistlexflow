@@ -1,0 +1,217 @@
+#ifndef ASSISTLEXFLOW_H
+#define ASSISTLEXFLOW_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  if defined(ALF_BUILD_SHARED)
+#    define ALF_API __declspec(dllexport)
+#  elif defined(ALF_USE_SHARED)
+#    define ALF_API __declspec(dllimport)
+#  else
+#    define ALF_API
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ALF_API __attribute__((visibility("default")))
+#else
+#  define ALF_API
+#endif
+
+#define ALF_VERSION_STRING "0.2.0"
+#define ALF_ABI_VERSION_MAJOR 0
+#define ALF_ABI_VERSION_MINOR 2
+#define ALF_ABI_VERSION_PATCH 0
+#define ALF_ABI_VERSION \
+    (((uint32_t)ALF_ABI_VERSION_MAJOR << 16) | \
+     ((uint32_t)ALF_ABI_VERSION_MINOR << 8)  | \
+     ((uint32_t)ALF_ABI_VERSION_PATCH))
+
+typedef struct alf_optimizer alf_optimizer_t;
+typedef struct alf_relay alf_relay_t;
+typedef struct alf_server alf_server_t;
+
+typedef enum alf_status_t {
+    ALF_OK = 0,
+    ALF_ERR_INVALID_ARG = 1,
+    ALF_ERR_IO = 2,
+    ALF_ERR_JSON = 3,
+    ALF_ERR_RUNTIME = 4
+} alf_status_t;
+
+typedef enum alf_device_type_t {
+    ALF_DEVICE_CPU = 0,
+    ALF_DEVICE_IGPU = 1,
+    ALF_DEVICE_GPU = 2
+} alf_device_type_t;
+
+typedef struct alf_hardware_profile_t {
+    uint32_t struct_size;
+    alf_device_type_t best_device;
+    uint32_t vram_total_mb;
+    uint32_t vram_free_mb;
+    uint32_t ram_total_mb;
+    uint32_t ram_available_mb;
+    uint32_t cpu_cores;
+    int cuda_available;
+    int vulkan_available;
+    int metal_available;
+    char best_backend[32];
+    char gpu_name[128];
+} alf_hardware_profile_t;
+
+typedef struct alf_optimization_config_t {
+    uint32_t struct_size;
+    const char * const * compact_tools;
+    size_t compact_tools_count;
+    int compact_all_tool_json;
+    int compact_tool_arguments;
+    int compact_tool_schemas;
+    int sort_tools_canonically;
+    int deduplicate_tool_outputs;
+    size_t dedup_min_bytes;
+    int ensure_cache_prompt;
+    int32_t default_slot_id; /* < 0 => unset */
+    int prune_redundant_schema_fields;
+    int prune_old_tool_outputs;
+    size_t keep_recent_tool_turns;
+    size_t prune_min_bytes;
+    size_t prune_preview_bytes;
+    int normalize_text_whitespace;
+    int32_t default_reasoning; /* < 0 => unset, 0 => off, 1 => on */
+    int32_t sampling_profile; /* 0 => unset, 1 => tool_strict, 2 => balanced, 3 => voice_fast */
+} alf_optimization_config_t;
+
+typedef struct alf_optimization_stats_t {
+    uint64_t bytes_in;
+    uint64_t bytes_out;
+    uint64_t tool_outputs_compacted;
+    uint64_t tool_arguments_compacted;
+    uint64_t tool_outputs_deduplicated;
+    uint64_t schemas_compacted;
+    uint64_t tools_sorted;
+    uint64_t duration_us;
+    uint64_t schema_fields_pruned;
+    uint64_t tool_outputs_pruned;
+    uint64_t whitespace_normalized;
+} alf_optimization_stats_t;
+
+typedef struct alf_relay_config_t {
+    uint32_t struct_size;
+    const char * upstream;
+    uint16_t port;
+    uint32_t max_connections;
+    size_t max_body_bytes;
+    uint32_t timeout_ms;
+    int emit_stats_headers;
+    alf_optimization_config_t optimization;
+    int enable_repetition_guard;
+} alf_relay_config_t;
+
+typedef struct alf_relay_stats_t {
+    uint64_t requests_total;
+    uint64_t requests_active;
+    uint64_t requests_rejected_capacity;
+    uint64_t requests_rejected_size;
+    uint64_t upstream_errors;
+    uint64_t bytes_in_total;
+    uint64_t bytes_out_total;
+    uint64_t bytes_saved_total;
+    uint64_t tool_outputs_compacted_total;
+    uint64_t tool_outputs_deduplicated_total;
+    uint64_t optimization_us_total;
+    uint64_t streams_aborted_repetition;
+} alf_relay_stats_t;
+
+typedef struct alf_server_config_t {
+    uint32_t struct_size;
+    const char * model;
+    const char * server; /* NULL => auto-resolve llama-server */
+    const char * alias;  /* NULL => "local" */
+    const char * device; /* NULL => unset / auto if auto_scale */
+    uint16_t port;       /* 0 => ephemeral loopback port */
+    uint32_t context;    /* default >= 65536 */
+    uint32_t parallel;
+    uint32_t threads;    /* 0 => unset / auto */
+    int32_t reasoning;   /* 0 => auto, 1 => on, 2 => off */
+    int auto_scale;
+    const char * n_gpu_layers; /* NULL => default */
+    const char * cache_type_k; /* NULL => default */
+    const char * cache_type_v; /* NULL => default */
+    const char * fit;          /* NULL => default */
+    const char * flash_attn;   /* NULL => default */
+    const char * spec_type;    /* NULL => disabled */
+    const char * draft_model;  /* NULL => none */
+    uint32_t draft_n_max;      /* 0 => default */
+    uint32_t batch_size;       /* 0 => default */
+    uint32_t ubatch_size;      /* 0 => default */
+    int kv_unified;
+    int no_mmap;
+    int mlock;
+    int no_kv_offload;
+    int32_t oom_score_adj;     /* < -1000 => disabled; default 900 */
+} alf_server_config_t;
+
+ALF_API const char * alf_version(void);
+ALF_API uint32_t alf_abi_version(void);
+ALF_API const char * alf_status_string(alf_status_t status);
+ALF_API const char * alf_last_error(void);
+
+ALF_API alf_status_t alf_get_hardware_profile(alf_hardware_profile_t * out_profile);
+
+ALF_API alf_optimization_config_t alf_optimization_config_default(void);
+ALF_API alf_relay_config_t alf_relay_config_default(void);
+ALF_API alf_server_config_t alf_server_config_default(void);
+
+ALF_API alf_status_t alf_optimizer_create(
+    const alf_optimization_config_t * config,
+    alf_optimizer_t ** out_optimizer
+);
+ALF_API void alf_optimizer_free(alf_optimizer_t * optimizer);
+ALF_API alf_status_t alf_optimizer_optimize_request(
+    const alf_optimizer_t * optimizer,
+    const char * input_json,
+    size_t input_len,
+    int32_t slot_override,
+    char ** out_json,
+    size_t * out_len,
+    alf_optimization_stats_t * out_stats
+);
+ALF_API alf_status_t alf_optimizer_optimize_request_ex(
+    const alf_optimizer_t * optimizer,
+    const char * input_json,
+    size_t input_len,
+    int32_t slot_override,
+    int32_t reasoning_override, /* < 0 => unset, 0 => off, 1 => on */
+    int32_t profile_override,   /* <= 0 => unset, 1 => tool_strict, 2 => balanced, 3 => voice_fast */
+    char ** out_json,
+    size_t * out_len,
+    alf_optimization_stats_t * out_stats
+);
+ALF_API void alf_string_free(char * ptr);
+
+ALF_API alf_status_t alf_relay_create(const alf_relay_config_t * config, alf_relay_t ** out_relay);
+ALF_API alf_status_t alf_relay_start(alf_relay_t * relay);
+ALF_API void alf_relay_stop(alf_relay_t * relay);
+ALF_API void alf_relay_free(alf_relay_t * relay);
+ALF_API uint16_t alf_relay_port(const alf_relay_t * relay);
+ALF_API alf_status_t alf_relay_get_stats(const alf_relay_t * relay, alf_relay_stats_t * out_stats);
+
+ALF_API alf_status_t alf_server_create(const alf_server_config_t * config, alf_server_t ** out_server);
+ALF_API alf_status_t alf_server_start(alf_server_t * server, const char * log_file);
+ALF_API int alf_server_wait_ready(alf_server_t * server, uint32_t timeout_ms);
+ALF_API void alf_server_stop(alf_server_t * server, uint32_t graceful_timeout_ms);
+ALF_API void alf_server_free(alf_server_t * server);
+ALF_API int alf_server_is_running(alf_server_t * server);
+ALF_API uint16_t alf_server_port(const alf_server_t * server);
+ALF_API alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

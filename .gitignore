@@ -1,0 +1,11 @@
+/build/
+/dist/
+/data/models/*
+!/data/models/.gitkeep
+/.serena/
+/.ci-deps/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.env
+benchmarks/reports/**/server-*.log
