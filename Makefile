@@ -18,8 +18,8 @@ PYTHON ?= python3
 
 help: ## Show available build, test, and maintenance targets
 	@echo "AssistLexFlow Build & Maintenance Targets:"
-	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+	@LC_ALL=C grep -E '^[a-zA-Z0-9_-]+:[^#]*## .*$$' $(MAKEFILE_LIST) | \
+		awk 'BEGIN {FS = ":[^#]*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 all: build ## Default alias for 'build'
 
