@@ -1,8 +1,15 @@
 # AssistLexFlow
 
+[![CI][ci-shield]][ci-url]
+[![Python 3.10+][python-shield]][python-url]
+[![Node.js 18+][node-shield]][node-url]
+[![C99 / C++20][native-shield]][api-url]
+[![TypeScript declarations][typescript-shield]][api-url]
+[![GPL-3.0-only][license-shield]][license-url]
+
 **English** | [Türkçe](README-TR.md)
 
-[API guide](docs/API.md) · [Build guide](docs/BUILDING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[API guide](docs/API.md) · [Build guide](docs/BUILDING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Fork][fork-url] · [Issues][issues-url]
 
 AssistLexFlow (`local-lm-runtime`) is a pure **C++20** runtime, C99 ABI, HTTP/1.1 optimization relay, and process orchestrator built as the language-model sibling to [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow). It sits between agent frameworks and upstream `llama.cpp` (`llama-server`) to stabilize KV-cache prefixes, reduce prompt prefill latency, enforce lossless/controlled request optimization, and auto-scale runtime parameters to host hardware.
 
@@ -67,3 +74,17 @@ See [docs/BUILDING.md](docs/BUILDING.md), [docs/API.md](docs/API.md), and [bench
 ## License
 
 AssistLexFlow is licensed under **GPL-3.0-only** ([LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT)). Third-party upstream attributions are recorded in [NOTICE](NOTICE) and [manifests/licenses/](manifests/licenses).
+
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistlexflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
+[ci-url]: https://github.com/TahsinCr/assistlexflow/actions/workflows/ci.yml?query=branch%3Amain
+[python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
+[python-url]: https://www.python.org/downloads/
+[node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
+[node-url]: https://nodejs.org/en/download
+[native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
+[typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
+[license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge
+[license-url]: https://github.com/TahsinCr/assistlexflow/blob/main/LICENSE
+[api-url]: https://github.com/TahsinCr/assistlexflow/blob/main/docs/API.md
+[fork-url]: https://github.com/TahsinCr/assistlexflow/fork
+[issues-url]: https://github.com/TahsinCr/assistlexflow/issues

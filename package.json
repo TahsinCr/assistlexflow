@@ -31,6 +31,14 @@
     "node": ">=18.0.0"
   },
   "license": "GPL-3.0-only",
+  "homepage": "https://github.com/TahsinCr/assistlexflow",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TahsinCr/assistlexflow.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TahsinCr/assistlexflow/issues"
+  },
   "files": [
     "bindings/node/src/*.mjs",
     "bindings/node/src/*.d.mts",

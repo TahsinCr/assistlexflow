@@ -22,6 +22,13 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.urls]
+Homepage = "https://github.com/TahsinCr/assistlexflow"
+Repository = "https://github.com/TahsinCr/assistlexflow"
+Documentation = "https://github.com/TahsinCr/assistlexflow/blob/main/docs/API.md"
+Changelog = "https://github.com/TahsinCr/assistlexflow/blob/main/CHANGELOG.md"
+Issues = "https://github.com/TahsinCr/assistlexflow/issues"
+
 [tool.setuptools]
 packages = ["assistlexflow"]
 
