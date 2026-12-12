@@ -1,0 +1,19 @@
+AssistLexFlow (local-lm-runtime)
+Copyright (C) 2026 AssistLexFlow Contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 of the License only (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License in `LICENSE` for more details.
+
+Third-Party Copyrights & Licenses:
+AssistLexFlow fetches and links upstream third-party open-source components
+(llama.cpp, cpp-httplib, and nlohmann/json) at build time under permissive
+licenses compatible with GPL-3.0-only. Complete attribution and license texts
+are provided in:
+  - NOTICE
+  - manifests/licenses/

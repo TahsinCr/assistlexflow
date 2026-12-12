@@ -1,0 +1,69 @@
+# AssistLexFlow
+
+[English](README.md) | **Türkçe**
+
+[API rehberi](docs/API.md) · [Derleme rehberi](docs/BUILDING.md) · [Değişiklik günlüğü](CHANGELOG.md) · [Katkı rehberi](CONTRIBUTING.md) · [Güvenlik](SECURITY.md)
+
+AssistLexFlow (`local-lm-runtime`), [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow) ile kardeş mimaride geliştirilmiş **saf C++20** yerel dil modeli çalıştırma, KV-cache kararlılığı ve token optimizasyon katmanıdır. Agent uygulamaları ile upstream `llama.cpp` (`llama-server`) arasında çalışarak girdi token sayısını, ilk kelime gecikmesini (TTFT) ve aktarım gecikmesini düşürür; donanıma göre otomatik ölçekleme ve süreç izolasyonu sağlar.
+
+```text
+Agent Uygulaması  ──▶  AssistLexFlow (C++20 / C99 ABI)  ──▶  llama-server (GGUF)
+                       RequestOptimizer + RelayServer        CUDA / Metal / Vulkan / CPU
+```
+
+| Yetenek | Bileşenler |
+| --- | --- |
+| Kayıpsız token optimizasyonu | Strict RFC 8259 araç JSON sıkıştırma, argüman sıkıştırma, kanonik araç sıralama, gereksiz şema alanı budama ve kod bloklarını koruyan boşluk sadeleştirme. |
+| Bellek ve uzun context koruma | Tekrarlayan araç çıktısı tekilleştirme (`--dedup-tools`), önemli orta-bölüm `facts` özetlerini koruyan eski çıktı budama (`--prune-old-tools`) ve `65536` varsayılan context tabanı. |
+| KV-cache ve canlı kararlılık | Prefix `cache_prompt` sabitleme, çoklu slot yönlendirme (`X-AssistLexFlow-Slot`, `id_slot`), `SamplingProfile` (`tool_strict`, `balanced`, `voice_fast`), `GET /props` geçişi ve `SseRepetitionGuard`. |
+| Otomatik ölçekleme ve izolasyon | Çapraz platform donanım taraması (`probe_hardware()`), `plan_server_config()` (`--auto`), açık override koruması ve Linux OOM alt süreç izolasyonu (`setsid()`, `oom_score_adj = 900`). |
+| Çoklu dil SDK ve CLI | C99 ABI (`alf_*`), C++20 çekirdek, tipli Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK (`.d.mts`) ve `assistlexflow` CLI. |
+
+## Kurulum ve Ortam Değişkenleri
+
+SDK kurulduktan sonra Python veya Node.js bağlayıcıları sistem kütüphane yolunda değilse aşağıdaki ortam değişkenlerini tanımlayın:
+
+| Platform | `ASSISTLEXFLOW_LIB` (Paylaşımlı Kütüphane) | `ASSISTLEXFLOW_NODE_ADDON` (Node Addon) |
+| --- | --- | --- |
+| Linux x86-64 | `lib/libassistlexflow.so` | `lib/assistlexflow/assistlexflow_node.node` |
+| macOS arm64 | `lib/libassistlexflow.dylib` | `lib/assistlexflow/assistlexflow_node.node` |
+| Windows x86-64 | `bin/assistlexflow.dll` | `bin/assistlexflow_node.node` |
+
+```sh
+export ASSISTLEXFLOW_LIB=/path/to/assistlexflow/lib/libassistlexflow.so
+export ASSISTLEXFLOW_NODE_ADDON=/path/to/assistlexflow/lib/assistlexflow/assistlexflow_node.node
+```
+
+## Yerel Derleme ve Çalıştırma
+
+CMake 3.24+, Ninja ve C++20 destekli bir derleyici gerekir. Upstream `llama.cpp` yapılandırma sırasında [cmake/LlamaSource.cmake](cmake/LlamaSource.cmake) üzerinden indirilir (çevrimdışı için `-DASSISTLEXFLOW_LLAMA_ARCHIVE=/yol/llama.tar.gz`).
+
+```sh
+# 1. Tek başına SDK, CLI ve Node.js eklentisini derle ve test et
+make sdk
+make test
+
+# 2. Gömülü llama-server ile birlikte derle (CUDA veya CPU)
+make cuda   # veya: make cpu
+./build/cuda/bin/assistlexflow info
+```
+
+Hızlı başlatma:
+
+```sh
+./build/cuda/bin/assistlexflow serve \
+  --model data/models/Qwen3.5-2B-Q4_K_S.gguf --auto --context 65536 --port 8080
+
+./build/cuda/bin/assistlexflow relay \
+  --upstream http://127.0.0.1:8080 --port 8081 \
+  --compact-all-tools --compact-schemas --sort-tools --dedup-tools \
+  --cache-prompt --profile balanced --repetition-guard
+
+./build/cuda/bin/assistlexflow chat "Merhaba" --base-url http://127.0.0.1:8081/v1
+```
+
+Ayrıntılar için [docs/BUILDING.md](docs/BUILDING.md), [docs/API.md](docs/API.md) ve [benchmarks/README.md](benchmarks/README.md) dosyalarına bakın.
+
+## Lisans
+
+AssistLexFlow **GPL-3.0-only** lisansı altındadır ([LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT)). Üçüncü parti bileşen bildirimleri [NOTICE](NOTICE) ve [manifests/licenses/](manifests/licenses) altında yer alır.

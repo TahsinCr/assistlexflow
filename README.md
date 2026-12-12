@@ -1,0 +1,69 @@
+# AssistLexFlow
+
+**English** | [Türkçe](README-TR.md)
+
+[API guide](docs/API.md) · [Build guide](docs/BUILDING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+AssistLexFlow (`local-lm-runtime`) is a pure **C++20** runtime, C99 ABI, HTTP/1.1 optimization relay, and process orchestrator built as the language-model sibling to [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow). It sits between agent frameworks and upstream `llama.cpp` (`llama-server`) to stabilize KV-cache prefixes, reduce prompt prefill latency, enforce lossless/controlled request optimization, and auto-scale runtime parameters to host hardware.
+
+```text
+Agent Application  ──▶  AssistLexFlow (C++20 / C99 ABI)  ──▶  llama-server (GGUF)
+                        RequestOptimizer + RelayServer         CUDA / Metal / Vulkan / CPU
+```
+
+| Capability | Components |
+| --- | --- |
+| Lossless token optimization | Strict RFC 8259 tool JSON compaction, argument compaction, canonical tool sorting, redundant schema pruning, and whitespace normalization skipping fenced code blocks. |
+| Memory & long-context recall | Identical tool-output deduplication (`--dedup-tools`), optional old tool-output pruning (`--prune-old-tools`) with salient middle-section `facts` retention, and `65536` default context baseline. |
+| KV-cache & live stability | Prefix `cache_prompt` pinning, multi-slot routing (`X-AssistLexFlow-Slot`, `id_slot`), `SamplingProfile` (`tool_strict`, `balanced`, `voice_fast`), `GET /props` pass-through, and streaming `SseRepetitionGuard`. |
+| Auto-scaling & isolation | Cross-platform hardware probing (`probe_hardware()`), `plan_server_config()` (`--auto`), explicit override preservation, and Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`). |
+| Native bindings & CLI | C99 public ABI (`alf_*`), C++20 library, typed Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK with `.d.mts` types, and the `assistlexflow` CLI. |
+
+## Install & Runtime Paths
+
+Build or extract the native AssistLexFlow SDK and point the Python/Node.js bindings to the shared library and N-API addon if they are not installed in a system library path:
+
+| Platform | Shared runtime for `ASSISTLEXFLOW_LIB` | Addon for `ASSISTLEXFLOW_NODE_ADDON` |
+| --- | --- | --- |
+| Linux x86-64 | `lib/libassistlexflow.so` | `lib/assistlexflow/assistlexflow_node.node` |
+| macOS arm64 | `lib/libassistlexflow.dylib` | `lib/assistlexflow/assistlexflow_node.node` |
+| Windows x86-64 | `bin/assistlexflow.dll` | `bin/assistlexflow_node.node` |
+
+```sh
+export ASSISTLEXFLOW_LIB=/path/to/assistlexflow/lib/libassistlexflow.so
+export ASSISTLEXFLOW_NODE_ADDON=/path/to/assistlexflow/lib/assistlexflow/assistlexflow_node.node
+```
+
+## Build & Run Locally
+
+Requires CMake 3.24+, Ninja, and a C++20 compiler. Upstream `llama.cpp` is fetched at configure time via [cmake/LlamaSource.cmake](cmake/LlamaSource.cmake) (or supplied offline with `-DASSISTLEXFLOW_LLAMA_ARCHIVE=/path/to/llama.tar.gz`).
+
+```sh
+# 1. Build standalone SDK (libassistlexflow, CLI, Node.js addon, unit tests)
+make sdk
+make test
+
+# 2. Build bundled llama-server + AssistLexFlow (CUDA or CPU)
+make cuda   # or: make cpu
+./build/cuda/bin/assistlexflow info
+```
+
+Quick runtime launch:
+
+```sh
+./build/cuda/bin/assistlexflow serve \
+  --model data/models/Qwen3.5-2B-Q4_K_S.gguf --auto --context 65536 --port 8080
+
+./build/cuda/bin/assistlexflow relay \
+  --upstream http://127.0.0.1:8080 --port 8081 \
+  --compact-all-tools --compact-schemas --sort-tools --dedup-tools \
+  --cache-prompt --profile balanced --repetition-guard
+
+./build/cuda/bin/assistlexflow chat "Merhaba" --base-url http://127.0.0.1:8081/v1
+```
+
+See [docs/BUILDING.md](docs/BUILDING.md), [docs/API.md](docs/API.md), and [benchmarks/README.md](benchmarks/README.md) for full details.
+
+## License
+
+AssistLexFlow is licensed under **GPL-3.0-only** ([LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT)). Third-party upstream attributions are recorded in [NOTICE](NOTICE) and [manifests/licenses/](manifests/licenses).

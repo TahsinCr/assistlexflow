@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "default_context": 65536,
+  "families": [
+    {
+      "family": "qwen3.5-2b-mtp",
+      "role": "fast_local_agent",
+      "filename": "Qwen3.5-2B-Q4_K_S.gguf",
+      "sha256": "cef9242bf2d89bd9973189ceefcf190a4b2819ba59f0b49632e136ef0c1114bc",
+      "recommended_context": 65536,
+      "recommended_profile": "balanced",
+      "recommended_reasoning": "off",
+      "min_vram_mb": 4096,
+      "notes": "Fits 64K context in 6 GB VRAM with q8_0 KV cache and flash attention."
+    },
+    {
+      "family": "qwen3.5-4b-mtp",
+      "role": "general_local_agent",
+      "recommended_context": 65536,
+      "recommended_profile": "balanced",
+      "recommended_reasoning": "off",
+      "min_vram_mb": 6144,
+      "notes": "Auto-scales partial GPU offload + q8_0 KV cache on 6 GB VRAM hosts."
+    },
+    {
+      "family": "gemma-4-e2b",
+      "role": "edge_multimodal_candidate",
+      "recommended_context": 65536,
+      "recommended_profile": "tool_strict",
+      "recommended_reasoning": "off",
+      "min_vram_mb": 4096,
+      "notes": "Gemma 4 E2B family profile; avoids repeat_penalty under tool/schema constraints."
+    },
+    {
+      "family": "gemma-4-e4b",
+      "role": "strong_edge_agent",
+      "recommended_context": 65536,
+      "recommended_profile": "tool_strict",
+      "recommended_reasoning": "off",
+      "min_vram_mb": 6144,
+      "notes": "Gemma 4 E4B family profile for higher tool-call accuracy."
+    },
+    {
+      "family": "nemotron-3.5-bolt-dflash",
+      "role": "speculative_throughput",
+      "recommended_context": 65536,
+      "recommended_profile": "balanced",
+      "recommended_spec_type": "dflash",
+      "min_vram_mb": 8192,
+      "notes": "Supports speculative DFlash drafting via draft_model + spec_type."
+    }
+  ]
+}

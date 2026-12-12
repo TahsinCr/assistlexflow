@@ -1,0 +1,19 @@
+AssistLexFlow (local-lm-runtime)
+Third-Party Software Notices and Attribution
+
+Full license texts are preserved in `manifests/licenses/`.
+External upstream dependencies are fetched at configure time with pinned
+SHA-256 verification via `cmake/LlamaSource.cmake`.
+
+1. llama.cpp (`FetchContent` via `cmake/LlamaSource.cmake`)
+   - Upstream: https://github.com/ggml-org/llama.cpp
+   - Commit: `4f9c6e7bfd87267bc80fee13132d0c6227ccf247`
+   - License: MIT (`manifests/licenses/llama.cpp.LICENSE`)
+
+2. cpp-httplib (`vendor/cpp-httplib` inside fetched `llama.cpp`)
+   - Upstream: https://github.com/yhirose/cpp-httplib
+   - License: MIT
+
+3. nlohmann/json (`vendor/nlohmann` inside fetched `llama.cpp`)
+   - Upstream: https://github.com/nlohmann/json
+   - License: MIT

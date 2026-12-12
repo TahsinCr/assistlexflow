@@ -1,0 +1,13 @@
+{
+  "project": "AssistLexFlow",
+  "upstreams": {
+    "llama.cpp": {
+      "repository": "https://github.com/ggml-org/llama.cpp",
+      "commit": "4f9c6e7bfd87267bc80fee13132d0c6227ccf247",
+      "sha256": "80405a3639ec6e7625ef42cd3cd3b098e84b69a649759196ad48fee6cbd29777",
+      "license": "MIT",
+      "source": "cmake/LlamaSource.cmake (FetchContent)",
+      "status": "fetched"
+    }
+  }
+}
