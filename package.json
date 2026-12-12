@@ -1,0 +1,45 @@
+{
+  "name": "assistlexflow",
+  "version": "0.2.0",
+  "description": "Typed Node.js SDK for the AssistLexFlow local LLM optimization, relay, and runtime library",
+  "type": "module",
+  "main": "./bindings/node/src/index.mjs",
+  "types": "./bindings/node/src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./bindings/node/src/index.d.mts",
+      "import": "./bindings/node/src/index.mjs"
+    },
+    "./runtime": {
+      "types": "./bindings/node/src/runtime.d.mts",
+      "import": "./bindings/node/src/runtime.mjs"
+    },
+    "./optimizer": {
+      "types": "./bindings/node/src/optimizer.d.mts",
+      "import": "./bindings/node/src/optimizer.mjs"
+    },
+    "./relay": {
+      "types": "./bindings/node/src/relay.d.mts",
+      "import": "./bindings/node/src/relay.mjs"
+    },
+    "./server": {
+      "types": "./bindings/node/src/server.d.mts",
+      "import": "./bindings/node/src/server.mjs"
+    }
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "GPL-3.0-only",
+  "files": [
+    "bindings/node/src/*.mjs",
+    "bindings/node/src/*.d.mts",
+    "README.md",
+    "README-TR.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md",
+    "docs/*.md",
+    "manifests/models.catalog.json"
+  ]
+}

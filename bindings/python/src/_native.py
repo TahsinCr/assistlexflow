@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from ctypes import (
+    CDLL,
+    POINTER,
+    Structure,
+    c_char,
+    c_char_p,
+    c_int,
+    c_int32,
+    c_size_t,
+    c_uint16,
+    c_uint32,
+    c_uint64,
+    c_void_p,
+    sizeof,
+)
+from ctypes.util import find_library
+from pathlib import Path
+
+EXPECTED_ABI_VERSION = (0 << 16) | (2 << 8) | 0
+
+
+class AssistLexFlowError(RuntimeError):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _lib_names() -> list[str]:
+    if sys.platform == "win32":
+        return ["assistlexflow.dll", "libassistlexflow.dll"]
+    if sys.platform == "darwin":
+        return ["libassistlexflow.dylib"]
+    return ["libassistlexflow.so"]
+
+
+def _find_library() -> str:
+    env_path = os.environ.get("ASSISTLEXFLOW_LIB")
+    if env_path:
+        candidate = Path(env_path).expanduser().resolve()
+        if not candidate.is_file():
+            raise FileNotFoundError(f"ASSISTLEXFLOW_LIB does not point to a file: {candidate}")
+        return str(candidate)
+
+    here = Path(__file__).resolve()
+    root = here.parents[3]
+    search_dirs = [
+        here.parent,
+        root / "build" / "sdk",
+        root / "build" / "sdk" / "lib",
+        root / "build" / "cuda",
+        root / "build" / "cuda" / "lib",
+        root / "build" / "cpu",
+        root / "build" / "cpu" / "lib",
+        root / "build",
+        root / "install" / "lib",
+        Path("/usr/local/lib"),
+        Path("/usr/lib"),
+    ]
+    for d in search_dirs:
+        for name in _lib_names():
+            cand = d / name
+            if cand.is_file():
+                return str(cand)
+
+    installed = find_library("assistlexflow")
+    if installed:
+        return installed
+
+    raise RuntimeError(
+        "Could not locate libassistlexflow shared library. "
+        "Build with -DALF_BUILD_SHARED=ON or set ASSISTLEXFLOW_LIB=/path/to/libassistlexflow.so"
+    )
+
+
+class AlfHardwareProfile(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("best_device", c_int32),
+        ("vram_total_mb", c_uint32),
+        ("vram_free_mb", c_uint32),
+        ("ram_total_mb", c_uint32),
+        ("ram_available_mb", c_uint32),
+        ("cpu_cores", c_uint32),
+        ("cuda_available", c_int),
+        ("vulkan_available", c_int),
+        ("metal_available", c_int),
+        ("best_backend", c_char * 32),
+        ("gpu_name", c_char * 128),
+    ]
+
+
+class AlfOptimizationConfig(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("compact_tools", POINTER(c_char_p)),
+        ("compact_tools_count", c_size_t),
+        ("compact_all_tool_json", c_int),
+        ("compact_tool_arguments", c_int),
+        ("compact_tool_schemas", c_int),
+        ("sort_tools_canonically", c_int),
+        ("deduplicate_tool_outputs", c_int),
+        ("dedup_min_bytes", c_size_t),
+        ("ensure_cache_prompt", c_int),
+        ("default_slot_id", c_int32),
+        ("prune_redundant_schema_fields", c_int),
+        ("prune_old_tool_outputs", c_int),
+        ("keep_recent_tool_turns", c_size_t),
+        ("prune_min_bytes", c_size_t),
+        ("prune_preview_bytes", c_size_t),
+        ("normalize_text_whitespace", c_int),
+        ("default_reasoning", c_int32),
+        ("sampling_profile", c_int32),
+    ]
+
+
+class AlfOptimizationStats(Structure):
+    _fields_ = [
+        ("bytes_in", c_uint64),
+        ("bytes_out", c_uint64),
+        ("tool_outputs_compacted", c_uint64),
+        ("tool_arguments_compacted", c_uint64),
+        ("tool_outputs_deduplicated", c_uint64),
+        ("schemas_compacted", c_uint64),
+        ("tools_sorted", c_uint64),
+        ("duration_us", c_uint64),
+        ("schema_fields_pruned", c_uint64),
+        ("tool_outputs_pruned", c_uint64),
+        ("whitespace_normalized", c_uint64),
+    ]
+
+
+class AlfRelayConfig(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("upstream", c_char_p),
+        ("port", c_uint16),
+        ("max_connections", c_uint32),
+        ("max_body_bytes", c_size_t),
+        ("timeout_ms", c_uint32),
+        ("emit_stats_headers", c_int),
+        ("optimization", AlfOptimizationConfig),
+        ("enable_repetition_guard", c_int),
+    ]
+
+
+class AlfRelayStats(Structure):
+    _fields_ = [
+        ("requests_total", c_uint64),
+        ("requests_active", c_uint64),
+        ("requests_rejected_capacity", c_uint64),
+        ("requests_rejected_size", c_uint64),
+        ("upstream_errors", c_uint64),
+        ("bytes_in_total", c_uint64),
+        ("bytes_out_total", c_uint64),
+        ("bytes_saved_total", c_uint64),
+        ("tool_outputs_compacted_total", c_uint64),
+        ("tool_outputs_deduplicated_total", c_uint64),
+        ("optimization_us_total", c_uint64),
+        ("streams_aborted_repetition", c_uint64),
+    ]
+
+
+class AlfServerConfig(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("model", c_char_p),
+        ("server", c_char_p),
+        ("alias", c_char_p),
+        ("device", c_char_p),
+        ("port", c_uint16),
+        ("context", c_uint32),
+        ("parallel", c_uint32),
+        ("threads", c_uint32),
+        ("reasoning", c_int32),
+        ("auto_scale", c_int),
+        ("n_gpu_layers", c_char_p),
+        ("cache_type_k", c_char_p),
+        ("cache_type_v", c_char_p),
+        ("fit", c_char_p),
+        ("flash_attn", c_char_p),
+        ("spec_type", c_char_p),
+        ("draft_model", c_char_p),
+        ("draft_n_max", c_uint32),
+        ("batch_size", c_uint32),
+        ("ubatch_size", c_uint32),
+        ("kv_unified", c_int),
+        ("no_mmap", c_int),
+        ("mlock", c_int),
+        ("no_kv_offload", c_int),
+        ("oom_score_adj", c_int32),
+    ]
+
+
+_LIB: CDLL | None = None
+
+
+def lib() -> CDLL:
+    global _LIB
+    if _LIB is not None:
+        return _LIB
+
+    cdll = ctypes.CDLL(_find_library())
+
+    cdll.alf_version.argtypes = []
+    cdll.alf_version.restype = c_char_p
+
+    cdll.alf_abi_version.argtypes = []
+    cdll.alf_abi_version.restype = c_uint32
+
+    cdll.alf_status_string.argtypes = [c_int]
+    cdll.alf_status_string.restype = c_char_p
+
+    cdll.alf_last_error.argtypes = []
+    cdll.alf_last_error.restype = c_char_p
+
+    abi = int(cdll.alf_abi_version())
+    if abi != EXPECTED_ABI_VERSION:
+        raise RuntimeError(
+            f"AssistLexFlow library ABI mismatch: got 0x{abi:06x}, expected 0x{EXPECTED_ABI_VERSION:06x}"
+        )
+
+    cdll.alf_get_hardware_profile.argtypes = [POINTER(AlfHardwareProfile)]
+    cdll.alf_get_hardware_profile.restype = c_int
+
+    cdll.alf_optimization_config_default.argtypes = []
+    cdll.alf_optimization_config_default.restype = AlfOptimizationConfig
+
+    cdll.alf_relay_config_default.argtypes = []
+    cdll.alf_relay_config_default.restype = AlfRelayConfig
+
+    cdll.alf_server_config_default.argtypes = []
+    cdll.alf_server_config_default.restype = AlfServerConfig
+
+    cdll.alf_optimizer_create.argtypes = [POINTER(AlfOptimizationConfig), POINTER(c_void_p)]
+    cdll.alf_optimizer_create.restype = c_int
+
+    cdll.alf_optimizer_free.argtypes = [c_void_p]
+    cdll.alf_optimizer_free.restype = None
+
+    cdll.alf_optimizer_optimize_request_ex.argtypes = [
+        c_void_p,
+        c_char_p,
+        c_size_t,
+        c_int32,
+        c_int32,
+        c_int32,
+        POINTER(c_void_p),
+        POINTER(c_size_t),
+        POINTER(AlfOptimizationStats),
+    ]
+    cdll.alf_optimizer_optimize_request_ex.restype = c_int
+
+    cdll.alf_string_free.argtypes = [c_void_p]
+    cdll.alf_string_free.restype = None
+
+    cdll.alf_relay_create.argtypes = [POINTER(AlfRelayConfig), POINTER(c_void_p)]
+    cdll.alf_relay_create.restype = c_int
+
+    cdll.alf_relay_start.argtypes = [c_void_p]
+    cdll.alf_relay_start.restype = c_int
+
+    cdll.alf_relay_stop.argtypes = [c_void_p]
+    cdll.alf_relay_stop.restype = None
+
+    cdll.alf_relay_free.argtypes = [c_void_p]
+    cdll.alf_relay_free.restype = None
+
+    cdll.alf_relay_port.argtypes = [c_void_p]
+    cdll.alf_relay_port.restype = c_uint16
+
+    cdll.alf_relay_get_stats.argtypes = [c_void_p, POINTER(AlfRelayStats)]
+    cdll.alf_relay_get_stats.restype = c_int
+
+    cdll.alf_server_create.argtypes = [POINTER(AlfServerConfig), POINTER(c_void_p)]
+    cdll.alf_server_create.restype = c_int
+
+    cdll.alf_server_start.argtypes = [c_void_p, c_char_p]
+    cdll.alf_server_start.restype = c_int
+
+    cdll.alf_server_wait_ready.argtypes = [c_void_p, c_uint32]
+    cdll.alf_server_wait_ready.restype = c_int
+
+    cdll.alf_server_stop.argtypes = [c_void_p, c_uint32]
+    cdll.alf_server_stop.restype = None
+
+    cdll.alf_server_free.argtypes = [c_void_p]
+    cdll.alf_server_free.restype = None
+
+    cdll.alf_server_is_running.argtypes = [c_void_p]
+    cdll.alf_server_is_running.restype = c_int
+
+    cdll.alf_server_port.argtypes = [c_void_p]
+    cdll.alf_server_port.restype = c_uint16
+
+    cdll.alf_server_base_url.argtypes = [c_void_p, ctypes.c_char_p, c_size_t]
+    cdll.alf_server_base_url.restype = c_int
+
+    _LIB = cdll
+    return cdll
+
+
+def check(status: int) -> None:
+    if status == 0:
+        return
+    c = lib()
+    err = c.alf_last_error()
+    msg = err.decode("utf-8", errors="replace") if err else ""
+    if not msg:
+        st_s = c.alf_status_string(status)
+        msg = st_s.decode("utf-8", errors="replace") if st_s else f"AssistLexFlow error {status}"
+    raise AssistLexFlowError(status, msg)
+
+
+def cstr_opt(val: str | os.PathLike[str] | None) -> bytes | None:
+    if val is None:
+        return None
+    s = os.fspath(val)
+    if isinstance(s, bytes):
+        return s
+    return s.encode("utf-8")
+
+
+__all__ = [
+    "AlfHardwareProfile",
+    "AlfOptimizationConfig",
+    "AlfOptimizationStats",
+    "AlfRelayConfig",
+    "AlfRelayStats",
+    "AlfServerConfig",
+    "AssistLexFlowError",
+    "EXPECTED_ABI_VERSION",
+    "check",
+    "cstr_opt",
+    "lib",
+]

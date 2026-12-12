@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "assistlexflow"
+version = "0.2.0"
+description = "Typed Python SDK for the AssistLexFlow local LLM optimization, relay, and runtime library"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["llm", "llama.cpp", "kv-cache", "optimization", "local-ai"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+
+[tool.setuptools]
+packages = ["assistlexflow"]
+
+[tool.setuptools.package-dir]
+assistlexflow = "bindings/python/src"
+
+[tool.setuptools.package-data]
+assistlexflow = ["py.typed"]

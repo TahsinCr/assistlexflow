@@ -1,0 +1,3 @@
+include LICENSE COPYRIGHT NOTICE CHANGELOG.md CONTRIBUTING.md README.md README-TR.md SECURITY.md
+recursive-include docs *.md
+include manifests/models.catalog.json manifests/upstream.lock.json
