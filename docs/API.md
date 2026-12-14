@@ -24,12 +24,15 @@ AssistLexFlow exposes four aligned interfaces sharing the same naming, hardware 
 
 ## 2. Model Catalog & Recommendations
 
-Built-in family catalog loaded from `manifests/models.catalog.json` (`qwen3.5-2b-mtp`, `qwen3.5-4b-mtp`, `gemma-4-e2b`, `gemma-4-e4b`, `nemotron-3.5-bolt-dflash`):
+Built-in GGUF catalog loaded from `manifests/models.catalog.json` (using the same `"models"` entry schema as `AssistVoxFlow`, with verified Hugging Face URLs, `sha256` digests, and MiB sizes across `llm`, `draft`, and `mmproj` entries):
+- **Qwen3.5 (Unsloth):** `qwen3.5-2b` (`unsloth/Qwen3.5-2B-GGUF`), `qwen3.5-2b-mtp` (`unsloth/Qwen3.5-2B-MTP-GGUF`), `qwen3.5-4b` (`unsloth/Qwen3.5-4B-GGUF`), `qwen3.5-4b-mtp` (`unsloth/Qwen3.5-4B-MTP-GGUF`) — full quant ranges plus `mmproj` projectors.
+- **Gemma 4 (Unsloth):** `gemma-4-e2b`, `gemma-4-e2b-qat`, `gemma-4-e4b`, `gemma-4-e4b-qat` — full quant sets, external `MTP` draft heads, and `mmproj` projectors.
+- **NVIDIA Nemotron 3.5 Bolt (Unsloth & NVIDIA):** `nemotron-3.5-bolt-e4b` (`unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF` + `dflash` + `mmproj`), `nemotron-3.5-bolt-e4b-nvidia` / `nemotron-3.5-bolt-e4b-dflash` (`nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB{,-DFlash}`), `nemotron-3.5-bolt-e2b` (`nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB`), and `nemotron-3.5-bolt-74b-a9b` single-file variants.
 
 | Layer | Symbol / Import | Notes |
 | --- | --- | --- |
-| Python | `DEFAULT_CATALOG`, `ModelSpec`, `ModelRegistry`, `DEFAULT_REGISTRY`, `recommend_model(role=None, max_vram_mb=None)` | Hardware-aware selection from VRAM or explicit budget |
-| Node.js | `import { DEFAULT_CATALOG, ModelRegistry, defaultRegistry, recommendModel } from 'assistlexflow/models'` (also re-exported from `'assistlexflow'`) | `listModels(role?)`, `get(family)`, `register(spec)`, `recommend(role?, maxVramMb?)` |
+| Python | `DEFAULT_CATALOG`, `ModelSpec`, `ModelRegistry`, `DEFAULT_REGISTRY`, `recommend_model(...)` | `get(family, quant=None)`, `list_models(role=None, kind=..., family=..., quant=...)`, hardware-aware recommendation |
+| Node.js | `import { DEFAULT_CATALOG, ModelRegistry, defaultRegistry, recommendModel } from 'assistlexflow/models'` (also re-exported from `'assistlexflow'`) | `listModels(role?, options?)`, `get(family, quant?, kind?)`, `register(spec)`, `recommend(role?, maxVramMb?, options?)` |
 
 ## 3. `RequestOptimizer`
 

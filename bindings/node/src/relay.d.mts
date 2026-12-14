@@ -1,4 +1,4 @@
-import type { OptimizationConfig } from './optimizer.d.mts';
+import type { OptimizationConfig } from './optimizer.mjs';
 
 export interface RelayConfig {
   upstream?: string;

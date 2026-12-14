@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 from ctypes import byref, sizeof
 
@@ -25,9 +26,8 @@ def _has_cuda_plugin() -> bool:
         return False
     if spec is None:
         return False
-    import assistlexflow_cuda
-
-    return assistlexflow_cuda.backend_path() is not None
+    cuda_mod = importlib.import_module("assistlexflow_cuda")
+    return cuda_mod.backend_path() is not None
 
 
 def hardware_profile() -> HardwareProfile:

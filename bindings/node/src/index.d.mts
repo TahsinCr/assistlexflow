@@ -6,13 +6,13 @@ export {
   recommendModel,
   type Capabilities,
   type HardwareProfile,
-} from './runtime.d.mts';
+} from './runtime.mjs';
 export {
   DEFAULT_CATALOG,
   ModelRegistry,
   defaultRegistry,
   type ModelSpec,
-} from './models.d.mts';
+} from './models.mjs';
 export {
   RequestOptimizer,
   type OptimizationConfig,
@@ -21,6 +21,6 @@ export {
   type OptimizeResult,
   type ReasoningControl,
   type SamplingProfile,
-} from './optimizer.d.mts';
-export { RelayServer, type RelayConfig, type RelayStats } from './relay.d.mts';
-export { LocalServer, type ServerConfig } from './server.d.mts';
+} from './optimizer.mjs';
+export { RelayServer, type RelayConfig, type RelayStats } from './relay.mjs';
+export { LocalServer, type ServerConfig } from './server.mjs';

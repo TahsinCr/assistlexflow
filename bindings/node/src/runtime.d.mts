@@ -1,4 +1,4 @@
-import type { ModelSpec } from './models.d.mts';
+import type { ModelSpec, RecommendModelOptions } from './models.mjs';
 
 export interface HardwareProfile {
   bestDevice: 'cpu' | 'igpu' | 'gpu';
@@ -30,4 +30,8 @@ export function version(): string;
 export function abiVersion(): number;
 export function hardwareProfile(): HardwareProfile;
 export function capabilities(): Capabilities;
-export function recommendModel(role?: string | null, maxVramMb?: number | null): ModelSpec;
+export function recommendModel(
+  role?: string | null,
+  maxVramMb?: number | null,
+  options?: RecommendModelOptions,
+): ModelSpec;

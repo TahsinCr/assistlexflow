@@ -65,12 +65,33 @@ class PythonSdkTest(unittest.TestCase):
         self.assertEqual(caps.abi_version_code, 0x010000)
 
     def test_model_registry_and_recommendation(self) -> None:
-        self.assertGreater(len(alf.DEFAULT_CATALOG), 0)
+        self.assertGreaterEqual(len(alf.DEFAULT_CATALOG), 100)
         reg = alf.ModelRegistry()
-        self.assertIsNotNone(reg.get("qwen3.5-2b-mtp"))
+        for fam in (
+            "qwen3.5-2b",
+            "qwen3.5-2b-mtp",
+            "qwen3.5-4b",
+            "qwen3.5-4b-mtp",
+            "gemma-4-e2b",
+            "gemma-4-e2b-qat",
+            "gemma-4-e4b",
+            "gemma-4-e4b-qat",
+            "nemotron-3.5-bolt-e2b",
+            "nemotron-3.5-bolt-e4b",
+        ):
+            self.assertIsNotNone(reg.get(fam), f"Missing family {fam}")
+        qwen_exact = reg.get("qwen3.5-2b-mtp", "q4_k_s")
+        self.assertIsNotNone(qwen_exact)
+        assert qwen_exact is not None
+        self.assertTrue(qwen_exact.mtp)
+        self.assertTrue(qwen_exact.url.startswith("https://huggingface.co/unsloth/"))
+        self.assertGreater(len(reg.list_models(kind="draft")), 0)
+        self.assertGreater(len(reg.list_models(kind="mmproj")), 0)
         spec_small = reg.recommend(max_vram_mb=4096)
+        self.assertEqual(spec_small.kind, "llm")
         self.assertLessEqual(spec_small.min_vram_mb, 4096)
         spec_default = alf.recommend_model()
+        self.assertEqual(spec_default.kind, "llm")
         self.assertTrue(spec_default.family)
 
     def test_optimizer_compaction_and_sampling_profile(self) -> None:

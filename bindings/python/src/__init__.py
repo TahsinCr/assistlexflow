@@ -21,9 +21,16 @@ from .types import (
 __version__ = "1.0.0b0"
 
 
-def recommend_model(role: str | None = None, max_vram_mb: int | None = None) -> ModelSpec:
+def recommend_model(
+    role: str | None = None,
+    max_vram_mb: int | None = None,
+    *,
+    kind: str = "llm",
+    family: str | None = None,
+    quant: str | None = None,
+) -> ModelSpec:
     """Return a catalog ModelSpec matched to the host GPU VRAM or explicit budget."""
-    return DEFAULT_REGISTRY.recommend(role=role, max_vram_mb=max_vram_mb)
+    return DEFAULT_REGISTRY.recommend(role=role, max_vram_mb=max_vram_mb, kind=kind, family=family, quant=quant)
 
 
 __all__ = [

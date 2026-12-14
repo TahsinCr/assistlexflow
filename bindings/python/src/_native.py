@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import importlib.util
 import os
 import sys
@@ -128,10 +129,9 @@ def configure_cuda_backend_env() -> None:
         except ModuleNotFoundError:
             spec = None
         if spec is not None:
-            import assistlexflow_cuda
-
-            backend = assistlexflow_cuda.backend_path()
-            if backend:
+            cuda_mod = importlib.import_module("assistlexflow_cuda")
+            backend = cuda_mod.backend_path()
+            if isinstance(backend, str) and backend:
                 # ggml_backend_load_all_from_path() expects a directory or file depending on ggml;
                 # GGML_BACKEND_PATH loads the exact backend library path cleanly.
                 os.environ["GGML_BACKEND_PATH"] = backend

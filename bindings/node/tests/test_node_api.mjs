@@ -27,10 +27,31 @@ test('runtime version and hardware profile', () => {
   assert.equal(caps.abiVersion, '1.0.0');
   assert.equal(caps.abiVersionCode, 0x010000);
 
-  assert.ok(DEFAULT_CATALOG.length > 0);
+  assert.ok(DEFAULT_CATALOG.length >= 100);
   const reg = new ModelRegistry();
-  assert.ok(reg.get('qwen3.5-2b-mtp'));
-  assert.ok(reg.recommend(null, 4096).minVramMb <= 4096);
+  for (const fam of [
+    'qwen3.5-2b',
+    'qwen3.5-2b-mtp',
+    'qwen3.5-4b',
+    'qwen3.5-4b-mtp',
+    'gemma-4-e2b',
+    'gemma-4-e2b-qat',
+    'gemma-4-e4b',
+    'gemma-4-e4b-qat',
+    'nemotron-3.5-bolt-e2b',
+    'nemotron-3.5-bolt-e4b',
+  ]) {
+    assert.ok(reg.get(fam), `Missing family ${fam}`);
+  }
+  const qwenExact = reg.get('qwen3.5-2b-mtp', 'q4_k_s');
+  assert.ok(qwenExact && qwenExact.mtp);
+  assert.ok(qwenExact.url.startsWith('https://huggingface.co/unsloth/'));
+  assert.ok(reg.listModels(null, { kind: 'draft' }).length > 0);
+  assert.ok(reg.listModels(null, { kind: 'mmproj' }).length > 0);
+  const specSmall = reg.recommend(null, 4096);
+  assert.equal(specSmall.kind, 'llm');
+  assert.ok(specSmall.minVramMb <= 4096);
+  assert.equal(recommendModel().kind, 'llm');
   assert.ok(recommendModel().family);
 });
 

@@ -30,6 +30,6 @@ export function capabilities() {
   };
 }
 
-export function recommendModel(role = null, maxVramMb = null) {
-  return defaultRegistry.recommend(role, maxVramMb);
+export function recommendModel(role = null, maxVramMb = null, options = {}) {
+  return defaultRegistry.recommend(role, maxVramMb, options);
 }

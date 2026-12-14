@@ -118,6 +118,8 @@ class RequestOptimizer:
             )
         )
         try:
+            if out_ptr.value is None:
+                raise RuntimeError("Optimizer returned null output pointer")
             result_str = string_at(out_ptr.value, out_len.value).decode("utf-8")
         finally:
             if out_ptr.value:
