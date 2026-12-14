@@ -234,13 +234,13 @@ ALF_TEST(optimizer_dedup_without_compaction_does_not_mutate_non_duplicates) {
 }
 
 ALF_TEST(optimizer_validates_utf16_surrogates_and_rejects_lone_surrogates) {
-    const auto valid = RequestOptimizer::minify_strict_json(R"({ "emoji": "\uD83D\uDE00" })");
+    const auto valid = RequestOptimizer::minify_strict_json("{ \"emoji\": \"\\uD83D\\uDE00\" }");
     ALF_CHECK(valid.has_value());
-    ALF_CHECK_EQ(*valid, R"({"emoji":"\uD83D\uDE00"})");
+    ALF_CHECK_EQ(*valid, "{\"emoji\":\"\\uD83D\\uDE00\"}");
 
-    ALF_CHECK(!RequestOptimizer::minify_strict_json(R"({ "bad": "\uD83D" })").has_value());
-    ALF_CHECK(!RequestOptimizer::minify_strict_json(R"({ "bad": "\uDE00" })").has_value());
-    ALF_CHECK(!RequestOptimizer::minify_strict_json(R"({ "bad": "\uD83D\u0041" })").has_value());
+    ALF_CHECK(!RequestOptimizer::minify_strict_json("{ \"bad\": \"\\uD83D\" }").has_value());
+    ALF_CHECK(!RequestOptimizer::minify_strict_json("{ \"bad\": \"\\uDE00\" }").has_value());
+    ALF_CHECK(!RequestOptimizer::minify_strict_json("{ \"bad\": \"\\uD83D\\u0041\" }").has_value());
 }
 
 ALF_TEST(optimizer_prunes_redundant_schema_fields_safely) {

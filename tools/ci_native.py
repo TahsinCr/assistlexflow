@@ -115,10 +115,13 @@ def main() -> None:
     run("cmake", "--install", str(build), "--config", "Release", "--prefix", str(stage))
     cli = stage / "bin" / ("assistlexflow.exe" if system == "windows" else "assistlexflow")
     env = installed_env(stage)
-    if subprocess.check_output([str(cli), "--version"], cwd=build, text=True).strip() != version():
+    if system == "windows":
+        extra_paths = [str(stage / "bin"), str(build / "bin" / "Release"), str(build / "Release")]
+        env["PATH"] = os.pathsep.join(extra_paths + [env.get("PATH", "")])
+    if subprocess.check_output([str(cli), "--version"], cwd=build, env=env, text=True).strip() != version():
         raise RuntimeError("Installed CLI version does not match release metadata")
-    run(str(cli), "info", cwd=build)
-    run("ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure", "--parallel", jobs)
+    run(str(cli), "info", cwd=build, env=env)
+    run("ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure", "--parallel", jobs, env=env)
     run(sys.executable, "bindings/python/tests/test_python_api.py", env=env)
     node_cmd = "node.exe" if system == "windows" else "node"
     run(node_cmd, "--test", "bindings/node/tests/test_node_api.mjs", env=env)

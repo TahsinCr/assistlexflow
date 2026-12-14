@@ -169,6 +169,10 @@ set_target_properties(assistlexflow PROPERTIES
     CXX_EXTENSIONS OFF
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
 
 if(ALF_BUILD_SHARED)
@@ -249,6 +253,9 @@ if(ASSISTLEXFLOW_BUILD_TESTS AND BUILD_TESTING)
             vendor::cpp-httplib
             vendor::nlohmann
     )
+    if(WIN32)
+        target_link_libraries(assistlexflow_tests PRIVATE ws2_32)
+    endif()
     if(MSVC)
         target_compile_options(assistlexflow_tests PRIVATE /W4 /utf-8)
     else()

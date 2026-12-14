@@ -5,22 +5,52 @@
 #include <cpp-httplib/httplib.h>
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 using assistlexflow::RelayConfig;
 using assistlexflow::RelayServer;
 
 namespace {
+
+#ifdef _WIN32
+using TestSocket = SOCKET;
+constexpr TestSocket kInvalidTestSocket = INVALID_SOCKET;
+inline void close_test_socket(TestSocket s) { ::closesocket(s); }
+inline int test_send(TestSocket s, const char * data, std::size_t len) {
+    return ::send(s, data, static_cast<int>(len), 0);
+}
+inline int test_recv(TestSocket s, char * buf, std::size_t len) {
+    return ::recv(s, buf, static_cast<int>(len), 0);
+}
+#else
+using TestSocket = int;
+constexpr TestSocket kInvalidTestSocket = -1;
+inline void close_test_socket(TestSocket s) { ::close(s); }
+inline ssize_t test_send(TestSocket s, const char * data, std::size_t len) {
+    return ::send(s, data, len, 0);
+}
+inline ssize_t test_recv(TestSocket s, char * buf, std::size_t len) {
+    return ::recv(s, buf, len, 0);
+}
+#endif
 
 class MockUpstream {
 public:
@@ -327,8 +357,8 @@ ALF_TEST(relay_accepts_chunked_post_body_and_enforces_limit) {
     relay.start();
 
     auto send_chunked = [&](const std::string & payload) -> std::string {
-        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-        ALF_CHECK(fd >= 0);
+        TestSocket fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        ALF_CHECK(fd != kInvalidTestSocket);
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -343,15 +373,16 @@ ALF_TEST(relay_accepts_chunked_post_body_and_enforces_limit) {
             << "Connection: close\r\n\r\n"
             << std::hex << payload.size() << "\r\n" << payload << "\r\n0\r\n\r\n";
         const std::string req = oss.str();
-        ALF_CHECK(::send(fd, req.data(), req.size(), 0) == static_cast<ssize_t>(req.size()));
+        ALF_CHECK(test_send(fd, req.data(), req.size()) == static_cast<decltype(test_send(fd, req.data(), req.size()))>(req.size()));
 
         std::string resp;
         char buf[1024];
-        ssize_t n = 0;
-        while ((n = ::recv(fd, buf, sizeof(buf), 0)) > 0) {
+        while (true) {
+            const auto n = test_recv(fd, buf, sizeof(buf));
+            if (n <= 0) break;
             resp.append(buf, static_cast<std::size_t>(n));
         }
-        ::close(fd);
+        close_test_socket(fd);
         return resp;
     };
 
@@ -368,8 +399,8 @@ ALF_TEST(relay_accepts_chunked_post_body_and_enforces_limit) {
 ALF_TEST(relay_retries_once_on_stale_pooled_keepalive_socket) {
     // Raw socket server: serves request 1 and closes its side while pooled client stays idle,
     // then serves request 2 on a fresh connection.
-    int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    ALF_CHECK(listen_fd >= 0);
+    TestSocket listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ALF_CHECK(listen_fd != kInvalidTestSocket);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -383,17 +414,17 @@ ALF_TEST(relay_retries_once_on_stale_pooled_keepalive_socket) {
     std::atomic<int> served{0};
     std::thread server_thread([&]() {
         for (int i = 0; i < 2; ++i) {
-            int cfd = ::accept(listen_fd, nullptr, nullptr);
-            if (cfd < 0) break;
+            TestSocket cfd = ::accept(listen_fd, nullptr, nullptr);
+            if (cfd == kInvalidTestSocket) break;
             char buf[2048];
-            (void)::recv(cfd, buf, sizeof(buf), 0);
+            (void)test_recv(cfd, buf, sizeof(buf));
             const std::string body = R"({"n":)" + std::to_string(i + 1) + "}";
             // Deliberately omit Connection: close on reply 1 so relay pools it, then drop socket.
             const std::string resp =
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                 std::to_string(body.size()) + "\r\n\r\n" + body;
-            (void)::send(cfd, resp.data(), resp.size(), 0);
-            ::close(cfd);
+            (void)test_send(cfd, resp.data(), resp.size());
+            close_test_socket(cfd);
             served.fetch_add(1, std::memory_order_relaxed);
         }
     });
@@ -413,7 +444,7 @@ ALF_TEST(relay_retries_once_on_stale_pooled_keepalive_socket) {
     ALF_CHECK_EQ(r2->body, R"({"n":2})");
 
     relay.stop();
-    ::close(listen_fd);
+    close_test_socket(listen_fd);
     if (server_thread.joinable()) server_thread.join();
     ALF_CHECK_EQ(served.load(), 2);
 }
@@ -427,8 +458,8 @@ ALF_TEST(relay_propagates_client_disconnect_to_upstream_stream) {
     RelayServer relay(cfg);
     relay.start();
 
-    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    ALF_CHECK(fd >= 0);
+    TestSocket fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ALF_CHECK(fd != kInvalidTestSocket);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -443,12 +474,12 @@ ALF_TEST(relay_propagates_client_disconnect_to_upstream_stream) {
         << "Content-Length: " << body.size() << "\r\n\r\n"
         << body;
     const std::string req = oss.str();
-    ALF_CHECK(::send(fd, req.data(), req.size(), 0) == static_cast<ssize_t>(req.size()));
+    ALF_CHECK(test_send(fd, req.data(), req.size()) == static_cast<decltype(test_send(fd, req.data(), req.size()))>(req.size()));
 
     char buf[512];
-    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+    const auto n = test_recv(fd, buf, sizeof(buf));
     ALF_CHECK(n > 0);
-    ::close(fd); // simulate immediate barge-in disconnect
+    close_test_socket(fd); // simulate immediate barge-in disconnect
 
     for (int i = 0; i < 40 && !upstream.stream_aborted(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
