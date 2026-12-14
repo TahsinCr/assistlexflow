@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      package-native:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,13 +19,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_type == 'branch' }}
 
 jobs:
-  sdk:
-    name: SDK / ${{ matrix.os }}
-    timeout-minutes: 25
+  native:
+    name: Native / ${{ matrix.name }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        include:
+          - {name: linux-vulkan, os: ubuntu-24.04, args: '--build-llama --backend-dl --vulkan'}
+          - {name: macos-metal, os: macos-15, args: '--build-llama --backend-dl --metal'}
+          - {name: windows-vulkan, os: windows-2022, args: '--build-llama --backend-dl --vulkan'}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,31 +38,48 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install Linux build dependencies
+      - name: Install Linux Vulkan dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build
-      - name: Configure and build standalone SDK
-        run: |
-          cmake --preset sdk
-          cmake --build --preset sdk --parallel 4
-      - name: Run CTest
-        run: ctest --test-dir build/sdk --output-on-failure
-      - name: Install SDK and test Python & Node bindings
+          sudo apt-get install -y --no-install-recommends ninja-build glslc libvulkan-dev mesa-vulkan-drivers
+      - name: Install Windows Vulkan SDK
+        if: runner.os == 'Windows'
+        run: choco install vulkan-sdk -y --no-progress
+      - name: Build, test, and package native platform
         shell: bash
         run: |
-          cmake --install build/sdk --prefix build/sdk/install
-          python -m pip install --no-build-isolation --no-deps -e .
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            export ASSISTLEXFLOW_LIB="$PWD/build/sdk/install/lib/libassistlexflow.so"
-            export ASSISTLEXFLOW_NODE_ADDON="$PWD/build/sdk/bindings/node/assistlexflow_node.node"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            export ASSISTLEXFLOW_LIB="$PWD/build/sdk/install/lib/libassistlexflow.dylib"
-            export ASSISTLEXFLOW_NODE_ADDON="$PWD/build/sdk/bindings/node/assistlexflow_node.node"
-          else
-            export ASSISTLEXFLOW_LIB="$PWD/build/sdk/install/bin/assistlexflow.dll"
-            export ASSISTLEXFLOW_NODE_ADDON="$PWD/build/sdk/install/bin/assistlexflow_node.node"
-          fi
-          python -m unittest discover -s bindings/python/tests -v
-          node --test bindings/node/tests/test_node_api.mjs
+          python -m pip install build wheel twine
+          python tools/ci_native.py ${{ matrix.args }} --archive-dir dist-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist-out/*
+          if-no-files-found: error
+
+  sdk-compatibility:
+    name: Zero-Config Consumer / ${{ matrix.name }}
+    needs: [native]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-vulkan, os: ubuntu-24.04}
+          - {name: macos-metal, os: macos-15}
+          - {name: windows-vulkan, os: windows-2022}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist-in
+      - name: Verify clean Python venv and npm consumer install
+        run: python tools/ci_sdk.py dist-in

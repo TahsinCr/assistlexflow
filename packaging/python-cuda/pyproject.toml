@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "assistlexflow-cuda"
+version = "1.0.0b0"
+description = "Optional CUDA GGML backend plugin for AssistLexFlow (used with assistlexflow[cuda])"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/TahsinCr/assistlexflow"
+Repository = "https://github.com/TahsinCr/assistlexflow"
+Issues = "https://github.com/TahsinCr/assistlexflow/issues"
+
+[tool.setuptools]
+packages = ["assistlexflow_cuda"]
+
+[tool.setuptools.package-dir]
+assistlexflow_cuda = "src/assistlexflow_cuda"
+
+[tool.setuptools.package-data]
+assistlexflow_cuda = ["py.typed", "_libs/*"]
