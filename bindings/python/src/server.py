@@ -4,7 +4,7 @@ import ctypes
 from ctypes import byref, c_void_p
 from typing import Any
 
-from ._native import check, cstr_opt, lib
+from ._native import check, configure_cuda_backend_env, cstr_opt, find_bundled_server, lib
 from .types import ServerConfig
 
 _REASONING_MAP = {"auto": 0, "on": 1, "off": 2}
@@ -22,7 +22,8 @@ class LocalServer:
             return b
 
         c_cfg.model = _put(config.model)
-        c_cfg.server = _put(config.server)
+        server_bin = config.server if config.server is not None else find_bundled_server()
+        c_cfg.server = _put(server_bin)
         c_cfg.alias = _put(config.alias)
         c_cfg.device = _put(config.device)
         c_cfg.port = int(config.port)
@@ -55,6 +56,7 @@ class LocalServer:
     def start(self, log_file: str | None = None) -> None:
         if not self._handle.value:
             raise RuntimeError("LocalServer is closed")
+        configure_cuda_backend_env()
         check(lib().alf_server_start(self._handle, cstr_opt(log_file)))
 
     def wait_ready(self, timeout_ms: int = 300000) -> bool:

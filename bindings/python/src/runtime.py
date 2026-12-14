@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import importlib.util
 from ctypes import byref, sizeof
 
-from ._native import AlfHardwareProfile, check, lib
-from .types import HardwareProfile
+from ._native import AlfHardwareProfile, check, find_bundled_server, lib
+from .types import Capabilities, HardwareProfile
 
 _DEVICE_MAP = {0: "cpu", 1: "igpu", 2: "gpu"}
 
@@ -15,6 +16,18 @@ def version() -> str:
 
 def abi_version() -> int:
     return int(lib().alf_abi_version())
+
+
+def _has_cuda_plugin() -> bool:
+    try:
+        spec = importlib.util.find_spec("assistlexflow_cuda")
+    except ModuleNotFoundError:
+        return False
+    if spec is None:
+        return False
+    import assistlexflow_cuda
+
+    return assistlexflow_cuda.backend_path() is not None
 
 
 def hardware_profile() -> HardwareProfile:
@@ -33,4 +46,21 @@ def hardware_profile() -> HardwareProfile:
         metal_available=bool(p.metal_available),
         best_backend=bytes(p.best_backend).split(b"\x00", 1)[0].decode("utf-8", errors="replace"),
         gpu_name=bytes(p.gpu_name).split(b"\x00", 1)[0].decode("utf-8", errors="replace"),
+    )
+
+
+def capabilities() -> Capabilities:
+    code = abi_version()
+    abi_str = f"{(code >> 16) & 0xFF}.{(code >> 8) & 0xFF}.{code & 0xFF}"
+    hw = hardware_profile()
+    return Capabilities(
+        version=version(),
+        abi_version=abi_str,
+        abi_version_code=code,
+        best_backend=hw.best_backend,
+        cuda_available=hw.cuda_available,
+        vulkan_available=hw.vulkan_available,
+        metal_available=hw.metal_available,
+        bundled_server_available=find_bundled_server() is not None,
+        cuda_plugin_available=_has_cuda_plugin(),
     )

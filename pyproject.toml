@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assistlexflow"
-version = "0.2.0"
+version = "1.0.0b0"
 description = "Typed Python SDK for the AssistLexFlow local LLM optimization, relay, and runtime library"
 readme = "README.md"
 license = "GPL-3.0-only"
+license-files = ["LICENSE", "NOTICE", "COPYRIGHT", "manifests/licenses/*"]
 requires-python = ">=3.10"
 dependencies = []
 keywords = ["llm", "llama.cpp", "kv-cache", "optimization", "local-ai"]
@@ -20,6 +21,13 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "assistlexflow-cuda==1.0.0b0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cublas-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cuda-runtime-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
 ]
 
 [project.urls]
@@ -36,4 +44,4 @@ packages = ["assistlexflow"]
 assistlexflow = "bindings/python/src"
 
 [tool.setuptools.package-data]
-assistlexflow = ["py.typed"]
+assistlexflow = ["py.typed", "models.catalog.json", "_libs/*", "_bin/*"]

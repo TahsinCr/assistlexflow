@@ -1,4 +1,18 @@
-export { version, abiVersion, hardwareProfile, type HardwareProfile } from './runtime.d.mts';
+export {
+  version,
+  abiVersion,
+  hardwareProfile,
+  capabilities,
+  recommendModel,
+  type Capabilities,
+  type HardwareProfile,
+} from './runtime.d.mts';
+export {
+  DEFAULT_CATALOG,
+  ModelRegistry,
+  defaultRegistry,
+  type ModelSpec,
+} from './models.d.mts';
 export {
   RequestOptimizer,
   type OptimizationConfig,

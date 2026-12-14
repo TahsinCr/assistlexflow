@@ -5,18 +5,33 @@ import http from 'node:http';
 import {
   version,
   abiVersion,
+  capabilities,
   hardwareProfile,
+  DEFAULT_CATALOG,
+  ModelRegistry,
+  recommendModel,
   RequestOptimizer,
   RelayServer,
 } from '../src/index.mjs';
 
 test('runtime version and hardware profile', () => {
-  assert.equal(version(), '0.2.0');
-  assert.equal(abiVersion(), 0x000200);
+  assert.equal(version(), '1.0.0-beta');
+  assert.equal(abiVersion(), 0x010000);
   const hw = hardwareProfile();
   assert.ok(hw.cpuCores >= 1);
   assert.ok(hw.ramTotalMb > 0);
   assert.ok(['cuda', 'metal', 'vulkan', 'cpu'].includes(hw.bestBackend));
+
+  const caps = capabilities();
+  assert.equal(caps.version, '1.0.0-beta');
+  assert.equal(caps.abiVersion, '1.0.0');
+  assert.equal(caps.abiVersionCode, 0x010000);
+
+  assert.ok(DEFAULT_CATALOG.length > 0);
+  const reg = new ModelRegistry();
+  assert.ok(reg.get('qwen3.5-2b-mtp'));
+  assert.ok(reg.recommend(null, 4096).minVramMb <= 4096);
+  assert.ok(recommendModel().family);
 });
 
 test('optimizer compaction and sampling profile', () => {

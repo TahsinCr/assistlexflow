@@ -1,6 +1,6 @@
 {
   "name": "assistlexflow",
-  "version": "0.2.0",
+  "version": "1.0.0-beta",
   "description": "Typed Node.js SDK for the AssistLexFlow local LLM optimization, relay, and runtime library",
   "type": "module",
   "main": "./bindings/node/src/index.mjs",
@@ -13,6 +13,10 @@
     "./runtime": {
       "types": "./bindings/node/src/runtime.d.mts",
       "import": "./bindings/node/src/runtime.mjs"
+    },
+    "./models": {
+      "types": "./bindings/node/src/models.d.mts",
+      "import": "./bindings/node/src/models.mjs"
     },
     "./optimizer": {
       "types": "./bindings/node/src/optimizer.d.mts",
@@ -31,6 +35,11 @@
     "node": ">=18.0.0"
   },
   "license": "GPL-3.0-only",
+  "optionalDependencies": {
+    "@tahsincr/assistlexflow-linux-x64": "1.0.0-beta",
+    "@tahsincr/assistlexflow-win32-x64": "1.0.0-beta",
+    "@tahsincr/assistlexflow-darwin-arm64": "1.0.0-beta"
+  },
   "homepage": "https://github.com/TahsinCr/assistlexflow",
   "repository": {
     "type": "git",
@@ -45,9 +54,20 @@
     "README.md",
     "README-TR.md",
     "LICENSE",
+    "COPYRIGHT",
     "NOTICE",
     "CHANGELOG.md",
     "docs/*.md",
-    "manifests/models.catalog.json"
+    "manifests/models.catalog.json",
+    "manifests/licenses/*"
+  ],
+  "keywords": [
+    "llm",
+    "llama.cpp",
+    "kv-cache",
+    "optimization",
+    "local-ai",
+    "native",
+    "typescript"
   ]
 }

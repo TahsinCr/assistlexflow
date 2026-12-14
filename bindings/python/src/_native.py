@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import os
 import sys
 from ctypes import (
@@ -21,7 +22,8 @@ from ctypes import (
 from ctypes.util import find_library
 from pathlib import Path
 
-EXPECTED_ABI_VERSION = (0 << 16) | (2 << 8) | 0
+EXPECTED_ABI_VERSION = (1 << 16) | (0 << 8) | 0
+_DLL_DIR_HANDLES: list[object] = []
 
 
 class AssistLexFlowError(RuntimeError):
@@ -38,18 +40,44 @@ def _lib_names() -> list[str]:
     return ["libassistlexflow.so"]
 
 
+def _register_dll_dir(path: Path) -> None:
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory") and path.is_dir():
+        _DLL_DIR_HANDLES.append(os.add_dll_directory(str(path)))
+
+
+def _prepend_ld_library_path(paths: list[Path]) -> None:
+    if sys.platform == "win32":
+        for p in paths:
+            _register_dll_dir(p)
+        return
+    var = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+    existing = [x for x in os.environ.get(var, "").split(os.pathsep) if x]
+    additions = [str(p) for p in paths if p.is_dir() and str(p) not in existing]
+    if additions:
+        os.environ[var] = os.pathsep.join([*additions, *existing])
+
+
 def _find_library() -> str:
     env_path = os.environ.get("ASSISTLEXFLOW_LIB")
     if env_path:
         candidate = Path(env_path).expanduser().resolve()
         if not candidate.is_file():
             raise FileNotFoundError(f"ASSISTLEXFLOW_LIB does not point to a file: {candidate}")
+        _register_dll_dir(candidate.parent)
         return str(candidate)
 
     here = Path(__file__).resolve()
     root = here.parents[3]
     search_dirs = [
+        here.parent / "_libs",
+        here.parent / "_bin",
         here.parent,
+        root / "build" / "package-vulkan",
+        root / "build" / "package-vulkan" / "lib",
+        root / "build" / "package-cuda",
+        root / "build" / "package-cuda" / "lib",
+        root / "build" / "package-metal",
+        root / "build" / "package-metal" / "lib",
         root / "build" / "sdk",
         root / "build" / "sdk" / "lib",
         root / "build" / "cuda",
@@ -65,6 +93,7 @@ def _find_library() -> str:
         for name in _lib_names():
             cand = d / name
             if cand.is_file():
+                _register_dll_dir(d)
                 return str(cand)
 
     installed = find_library("assistlexflow")
@@ -75,6 +104,52 @@ def _find_library() -> str:
         "Could not locate libassistlexflow shared library. "
         "Build with -DALF_BUILD_SHARED=ON or set ASSISTLEXFLOW_LIB=/path/to/libassistlexflow.so"
     )
+
+
+def find_bundled_server() -> str | None:
+    here = Path(__file__).resolve()
+    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    for cand in (here.parent / "_bin" / exe_name, here.parent / "bin" / exe_name):
+        if cand.is_file():
+            if sys.platform != "win32" and not os.access(cand, os.X_OK):
+                try:
+                    os.chmod(cand, cand.stat().st_mode | 0o755)
+                except OSError:
+                    pass
+            return str(cand)
+    return None
+
+
+def configure_cuda_backend_env() -> None:
+    """Expose optional assistlexflow-cuda backend and pip nvidia-* CUDA libs to llama-server."""
+    if not os.environ.get("GGML_BACKEND_PATH"):
+        try:
+            spec = importlib.util.find_spec("assistlexflow_cuda")
+        except ModuleNotFoundError:
+            spec = None
+        if spec is not None:
+            import assistlexflow_cuda
+
+            backend = assistlexflow_cuda.backend_path()
+            if backend:
+                # ggml_backend_load_all_from_path() expects a directory or file depending on ggml;
+                # GGML_BACKEND_PATH loads the exact backend library path cleanly.
+                os.environ["GGML_BACKEND_PATH"] = backend
+
+    lib_dirs: list[Path] = []
+    subdir = "bin" if sys.platform == "win32" else "lib"
+    for pkg_name in ("nvidia.cublas", "nvidia.cuda_runtime"):
+        try:
+            spec = importlib.util.find_spec(pkg_name)
+        except ModuleNotFoundError:
+            spec = None
+        if spec and spec.submodule_search_locations:
+            for loc in spec.submodule_search_locations:
+                cand = Path(loc) / subdir
+                if cand.is_dir():
+                    lib_dirs.append(cand)
+    if lib_dirs:
+        _prepend_ld_library_path(lib_dirs)
 
 
 class AlfHardwareProfile(Structure):
@@ -335,6 +410,8 @@ __all__ = [
     "AssistLexFlowError",
     "EXPECTED_ABI_VERSION",
     "check",
+    "configure_cuda_backend_env",
     "cstr_opt",
+    "find_bundled_server",
     "lib",
 ]

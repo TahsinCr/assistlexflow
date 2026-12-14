@@ -1,4 +1,4 @@
-import { NativeHandle, native } from './_addon.mjs';
+import { configureCudaBackendEnv, findBundledServer, NativeHandle, native } from './_addon.mjs';
 
 const REASONING_MAP = { auto: 0, on: 1, off: 2 };
 
@@ -13,7 +13,7 @@ export class LocalServer extends NativeHandle {
     }
     const encoded = {
       model: config.model,
-      server: config.server ?? null,
+      server: config.server ?? findBundledServer() ?? null,
       alias: config.alias ?? 'local',
       device: config.device ?? null,
       port: config.port ?? 8080,
@@ -42,6 +42,7 @@ export class LocalServer extends NativeHandle {
   }
 
   start(logFile = null) {
+    configureCudaBackendEnv();
     native.serverStart(this._h, logFile);
   }
 

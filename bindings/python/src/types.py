@@ -19,6 +19,19 @@ class SamplingProfile(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class Capabilities:
+    version: str
+    abi_version: str
+    abi_version_code: int
+    best_backend: str
+    cuda_available: bool
+    vulkan_available: bool
+    metal_available: bool
+    bundled_server_available: bool
+    cuda_plugin_available: bool
+
+
+@dataclass(frozen=True, slots=True)
 class HardwareProfile:
     best_device: str
     vram_total_mb: int

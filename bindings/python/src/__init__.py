@@ -1,11 +1,13 @@
 """AssistLexFlow Python SDK (Python 3.10+ over pure C99 runtime)."""
 
 from ._native import AssistLexFlowError
+from .models import DEFAULT_CATALOG, DEFAULT_REGISTRY, ModelRegistry, ModelSpec
 from .optimizer import RequestOptimizer
 from .relay import RelayServer
-from .runtime import abi_version, hardware_profile, version
+from .runtime import abi_version, capabilities, hardware_profile, version
 from .server import LocalServer
 from .types import (
+    Capabilities,
     HardwareProfile,
     OptimizationConfig,
     OptimizationStats,
@@ -16,12 +18,23 @@ from .types import (
     ServerConfig,
 )
 
-__version__ = "0.2.0"
+__version__ = "1.0.0b0"
+
+
+def recommend_model(role: str | None = None, max_vram_mb: int | None = None) -> ModelSpec:
+    """Return a catalog ModelSpec matched to the host GPU VRAM or explicit budget."""
+    return DEFAULT_REGISTRY.recommend(role=role, max_vram_mb=max_vram_mb)
+
 
 __all__ = [
     "AssistLexFlowError",
+    "Capabilities",
+    "DEFAULT_CATALOG",
+    "DEFAULT_REGISTRY",
     "HardwareProfile",
     "LocalServer",
+    "ModelRegistry",
+    "ModelSpec",
     "OptimizationConfig",
     "OptimizationStats",
     "ReasoningControl",
@@ -33,6 +46,8 @@ __all__ = [
     "ServerConfig",
     "__version__",
     "abi_version",
+    "capabilities",
     "hardware_profile",
+    "recommend_model",
     "version",
 ]
