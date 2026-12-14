@@ -47,13 +47,16 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="assistlexflow-consumer-") as directory:
         work = Path(directory)
         venv_dir = work / "venv"
-        venv.create(venv_dir, with_pip=True)
+        if Path(args.python).resolve() == Path(sys.executable).resolve():
+            venv.create(venv_dir, with_pip=True)
+        else:
+            run(args.python, "-m", "venv", str(venv_dir), env=clean_env, cwd=work)
         vpy = str(venv_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
 
         install_wheels = [str(main_wheel)]
         if cuda_wheels:
             install_wheels.append(str(cuda_wheels[0]))
-        run(vpy, "-m", "pip", "install", "--no-deps", "--no-index", *install_wheels, env=clean_env, cwd=work)
+        run(vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--force-reinstall", *install_wheels, env=clean_env, cwd=work)
 
         maj, min_, pat = (int(p) for p in release.split("-", 1)[0].split("."))
         abi_code = (maj << 16) | (min_ << 8) | pat

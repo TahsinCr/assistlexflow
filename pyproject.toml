@@ -45,3 +45,8 @@ assistlexflow = "bindings/python/src"
 
 [tool.setuptools.package-data]
 assistlexflow = ["py.typed", "models.catalog.json", "_libs/*", "_bin/*"]
+
+[tool.pyright]
+include = ["bindings/python/src"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"

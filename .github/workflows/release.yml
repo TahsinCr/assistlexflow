@@ -24,7 +24,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: ver
@@ -55,30 +55,56 @@ jobs:
     needs: [checks, codeql]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          pattern: dist-*
+          python-version: '3.10'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
           path: release-assets
           merge-multiple: true
-      - name: Verify release checksums
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-distributions
+          path: sdk-dist
+      - name: Verify bundled checksums
         run: |
+          rm -f release-assets/SHA256SUMS sdk-dist/SHA256SUMS
+          cp -n sdk-dist/*.whl release-assets/ 2>/dev/null || true
+          cp -f sdk-dist/assistlexflow-*.tar.gz sdk-dist/assistlexflow-*.tgz release-assets/
           cd release-assets
-          rm -f SHA256SUMS
           sha256sum *.whl *.tar.gz *.tgz > SHA256SUMS
           sha256sum --check SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - name: Check installed type declarations
+        env:
+          SOURCE_DIR: ${{ github.workspace }}
+        run: |
+          python -m pip install pyright typing-extensions release-assets/assistlexflow-*-manylinux*.whl
+          test_dir="$(mktemp -d)"
+          cd "$test_dir"
+          npm install --no-audit --no-fund "$SOURCE_DIR"/release-assets/assistlexflow-*.tgz "$SOURCE_DIR"/release-assets/tahsincr-assistlexflow-linux-x64-*.tgz
+          pyright --pythonversion 3.10 "$SOURCE_DIR/bindings/python/tests/typecheck_api.py"
+          PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" pyright --verifytypes assistlexflow --ignoreexternal
+          cp "$SOURCE_DIR/bindings/node/tests/types.mts" .
+          npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable types.mts
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-release
           path: release-assets/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
         with:
           name: python-distributions
           path: |
             release-assets/*.whl
-            release-assets/assistlexflow-*.tar.gz
+            sdk-dist/*.tar.gz
           if-no-files-found: error
+          compression-level: 0
 
   pypi:
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
@@ -88,7 +114,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: python-distributions
           path: dist
@@ -104,17 +130,44 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           package-manager-cache: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: verified-release
           path: dist
-      - name: Publish verified npm packages
+      - run: npm install --global npm@11.21.0
+      - name: Publish verified tarball
         run: |
+          status="$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' https://registry.npmjs.org/assistlexflow)"
+          if [[ "$status" == 404 ]]; then
+            echo "::error::Publish the first verified npm tarball from an authenticated npm session before using the tag workflow."
+            exit 1
+          fi
+          test "$status" = 200
+          version="${{ needs.version.outputs.version }}"
+          file="${GITHUB_WORKSPACE}/dist/assistlexflow-$version.tgz"
+          test -f "$file"
+          expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          existing="$(npm view "assistlexflow@$version" dist.integrity 2>/dev/null || true)"
+          if [[ -n "$existing" ]]; then
+            test "$existing" = "$expected"
+          else
+            dist_tag=latest
+            if [[ "$version" == *-* ]]; then
+              dist_tag="${version#*-}"
+              dist_tag="${dist_tag%%.*}"
+            fi
+            npm publish "$file" --provenance --access public --tag "$dist_tag"
+          fi
           shopt -s nullglob
-          for tgz in dist/tahsincr-assistlexflow-*.tgz dist/assistlexflow-*.tgz; do
-            npm publish "$tgz" --provenance --access public || true
+          plat_tag="${dist_tag:-latest}"
+          if [[ "$version" == *-* ]]; then
+            plat_tag="${version#*-}"
+            plat_tag="${plat_tag%%.*}"
+          fi
+          for plat_tgz in "${GITHUB_WORKSPACE}"/dist/tahsincr-assistlexflow-*.tgz; do
+            npm publish "$plat_tgz" --provenance --access public --tag "$plat_tag" || true
           done

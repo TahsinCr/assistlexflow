@@ -31,55 +31,125 @@ jobs:
           - {name: windows-vulkan, os: windows-2022, args: '--build-llama --backend-dl --vulkan'}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install Linux Vulkan dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build glslc libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends ninja-build ccache glslc libvulkan-dev mesa-vulkan-drivers
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install ccache ninja
       - name: Install Windows Vulkan SDK
         if: runner.os == 'Windows'
         run: choco install vulkan-sdk -y --no-progress
+      - uses: actions/cache@v6
+        if: runner.os != 'Windows'
+        with:
+          path: .ci-ccache
+          key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
       - name: Build, test, and package native platform
         shell: bash
         run: |
           python -m pip install build wheel twine
-          python tools/ci_native.py ${{ matrix.args }} --archive-dir dist-out
-      - uses: actions/upload-artifact@v4
+          if [ "$RUNNER_OS" != Windows ]; then
+            export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
+          fi
+          python tools/ci_native.py ${{ matrix.args }} --archive-dir native-dist
+      - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.name }}
-          path: dist-out/*
+          name: native-${{ matrix.name }}
+          path: native-dist/*
           if-no-files-found: error
+          compression-level: 0
+
+  sdk-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.3'
+      # The tag workflow compares npm tarball integrity against the first manual upload.
+      - run: npm install --global npm@11.21.0
+      - run: python -m pip install build twine
+      - run: python tools/package_release.py --sdk-only --output-dir sdk-dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-distributions
+          path: |
+            sdk-dist/*.whl
+            sdk-dist/*.tar.gz
+            sdk-dist/*.tgz
+          if-no-files-found: error
+          compression-level: 0
 
   sdk-compatibility:
-    name: Zero-Config Consumer / ${{ matrix.name }}
-    needs: [native]
-    timeout-minutes: 15
+    name: SDK / ${{ matrix.platform.name }} / Python ${{ matrix.runtime.python }} / Node ${{ matrix.runtime.node }}
+    needs: [native, sdk-packages]
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
+        platform:
           - {name: linux-vulkan, os: ubuntu-24.04}
           - {name: macos-metal, os: macos-15}
           - {name: windows-vulkan, os: windows-2022}
-    runs-on: ${{ matrix.os }}
+        runtime:
+          - {python: '3.10', node: '18'}
+          - {python: '3.11', node: '20'}
+          - {python: '3.12', node: '22'}
+          - {python: '3.13', node: '24'}
+          - {python: '3.14', node: '26'}
+          - {python: '3.15', node: '26'}
+    runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: sdk-python
         with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
+          python-version: ${{ matrix.runtime.python }}
+      - uses: actions/setup-python@v7
+        if: matrix.runtime.python == '3.10' || matrix.runtime.python == '3.11'
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.runtime.node }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.platform.name }}
+          path: native-dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-distributions
+          path: sdk-dist
+      - shell: bash
+        env:
+          SDK_PYTHON: ${{ steps.sdk-python.outputs.python-path }}
+        run: python tools/ci_sdk.py native-dist --python "$SDK_PYTHON"
+
+  sdk-types:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist-${{ matrix.name }}
-          path: dist-in
-      - name: Verify clean Python venv and npm consumer install
-        run: python tools/ci_sdk.py dist-in
+      - run: python -m pip install pyright typing-extensions
+      - run: pyright
+      - run: pyright --pythonversion 3.10 bindings/python/tests/typecheck_api.py
+      - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
