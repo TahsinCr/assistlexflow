@@ -223,20 +223,20 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
             candidates.append(item)
 
     def _sort_key(p: Path) -> tuple[int, str]:
-        # Put *.so.<major> (2 dots? no: name ends with .so.<digits>) first, then *.so, then *.so.x.y.z
-        if re.search(r"\.so\.\d+$", p.name):
+        if re.search(r"(\.so\.\d+|\.\d+\.dylib)$", p.name):
             return (0, p.name)
+        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+\.dylib)$", p.name):
+            return (2, p.name)
         if p.name.endswith(".so") or p.name.endswith(".dylib") or p.name.endswith(".dll"):
             return (1, p.name)
         return (2, p.name)
 
     for item in sorted(candidates, key=_sort_key):
         resolved = item.resolve()
-        # Keep both *.so.<major> (DT_NEEDED) and unversioned libassistlexflow.so (ctypes/dlopen),
-        # while skipping redundant third *.so.x.y.z copies of the exact same binary.
+        # Keep both SONAME/major dylib and unversioned libassistlexflow.* while skipping redundant full version copies.
         if resolved in seen_targets and not item.name.startswith("libassistlexflow."):
             continue
-        if re.search(r"\.so\.\d+\.\d+", item.name) and resolved in seen_targets:
+        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+)", item.name) and resolved in seen_targets:
             continue
         if item.name not in seen_names:
             seen_names.add(item.name)
@@ -408,7 +408,7 @@ def package(
                 ("assistlexflow/models.catalog.json", ROOT / "manifests" / "models.catalog.json"),
             ]
             for lib_path in _collect_shared_libs(stage, include_cuda=False, exclude_cuda=True):
-                subdir = "_bin" if _is_backend_plugin(lib_path.name) else "_libs"
+                subdir = "_libs" if lib_path.name.startswith(("libassistlexflow", "assistlexflow")) else "_bin"
                 dst = wheel_stage / subdir / lib_path.name
                 _copy_deref(lib_path, dst, strip_binary=True)
                 extra_files.append((f"assistlexflow/{subdir}/{lib_path.name}", dst))
