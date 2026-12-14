@@ -50,6 +50,51 @@
         "ALF_ENABLE_NODE_BINDING": "ON",
         "ASSISTLEXFLOW_BUILD_BENCHMARKS": "OFF"
       }
+    },
+    {
+      "name": "package-vulkan",
+      "inherits": "release",
+      "cacheVariables": {
+        "BUILD_SHARED_LIBS": "ON",
+        "ALF_BUILD_SHARED": "ON",
+        "ALF_BUILD_LLAMA": "ON",
+        "ALF_BACKEND_DL": "ON",
+        "ALF_ENABLE_NODE_BINDING": "ON",
+        "GGML_VULKAN": "ON",
+        "GGML_CUDA": "OFF",
+        "GGML_METAL": "OFF",
+        "ASSISTLEXFLOW_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
+      "name": "package-cuda",
+      "inherits": "release",
+      "cacheVariables": {
+        "BUILD_SHARED_LIBS": "ON",
+        "ALF_BUILD_SHARED": "ON",
+        "ALF_BUILD_LLAMA": "ON",
+        "ALF_BACKEND_DL": "ON",
+        "ALF_ENABLE_NODE_BINDING": "ON",
+        "GGML_VULKAN": "ON",
+        "GGML_CUDA": "ON",
+        "GGML_METAL": "OFF",
+        "ASSISTLEXFLOW_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
+      "name": "package-metal",
+      "inherits": "release",
+      "cacheVariables": {
+        "BUILD_SHARED_LIBS": "ON",
+        "ALF_BUILD_SHARED": "ON",
+        "ALF_BUILD_LLAMA": "ON",
+        "ALF_BACKEND_DL": "ON",
+        "ALF_ENABLE_NODE_BINDING": "ON",
+        "GGML_VULKAN": "OFF",
+        "GGML_CUDA": "OFF",
+        "GGML_METAL": "ON",
+        "ASSISTLEXFLOW_BUILD_BENCHMARKS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -97,6 +142,35 @@
       "name": "sdk",
       "configurePreset": "sdk",
       "targets": [
+        "assistlexflow",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_node"
+      ]
+    },
+    {
+      "name": "package-vulkan",
+      "configurePreset": "package-vulkan",
+      "targets": [
+        "llama-server",
+        "assistlexflow",
+        "assistlexflow_cli",
+        "assistlexflow_tests",
+        "assistlexflow_node"
+      ]
+    },
+    {
+      "name": "package-cuda",
+      "configurePreset": "package-cuda",
+      "targets": [
+        "ggml-cuda"
+      ]
+    },
+    {
+      "name": "package-metal",
+      "configurePreset": "package-metal",
+      "targets": [
+        "llama-server",
         "assistlexflow",
         "assistlexflow_cli",
         "assistlexflow_tests",

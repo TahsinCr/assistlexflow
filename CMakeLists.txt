@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AssistLexFlow VERSION 0.2.0 LANGUAGES C CXX)
+project(AssistLexFlow VERSION 1.0.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(FetchContent)
@@ -7,6 +7,7 @@ include(CTest)
 
 option(ALF_BUILD_SHARED "Build assistlexflow as a shared library" OFF)
 option(ALF_BUILD_LLAMA "Fetch and build bundled llama-server" ON)
+option(ALF_BACKEND_DL "Build llama.cpp backends as dynamically loaded plugins (CPU + Vulkan/Metal + optional CUDA)" OFF)
 option(ALF_ENABLE_CLI "Build assistlexflow CLI binary" ON)
 option(ALF_ENABLE_NODE_BINDING "Build Node.js N-API native addon" OFF)
 option(ASSISTLEXFLOW_BUILD_TESTS "Build AssistLexFlow unit and integration tests" ON)
@@ -15,7 +16,41 @@ option(ASSISTLEXFLOW_BUILD_BENCHMARKS "Build AssistLexFlow benchmark suite" ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+if(ALF_BACKEND_DL)
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+    set(ALF_BUILD_SHARED ON CACHE BOOL "" FORCE)
+    set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+endif()
+
 if(ALF_BUILD_LLAMA)
+    if(GGML_VULKAN)
+        find_package(SPIRV-Headers CONFIG QUIET)
+        if(NOT SPIRV-Headers_FOUND)
+            FetchContent_Declare(
+                spirv_headers
+                URL https://github.com/KhronosGroup/SPIRV-Headers/archive/ad9184e76a66b1001c29db9b0a3e87f646c64de0.tar.gz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            )
+            FetchContent_GetProperties(spirv_headers)
+            if(NOT spirv_headers_POPULATED)
+                if(POLICY CMP0169)
+                    cmake_policy(SET CMP0169 OLD)
+                endif()
+                FetchContent_Populate(spirv_headers)
+            endif()
+            file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_spirv_headers_cfg/SPIRV-HeadersConfig.cmake"
+                "if(NOT TARGET SPIRV-Headers::SPIRV-Headers)\n"
+                "    add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\n"
+                "    set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${spirv_headers_SOURCE_DIR}/include\")\n"
+                "endif()\n"
+                "set(SPIRV-Headers_FOUND TRUE)\n"
+            )
+            set(SPIRV-Headers_DIR "${CMAKE_CURRENT_BINARY_DIR}/_spirv_headers_cfg" CACHE PATH "" FORCE)
+            set(GGML_VULKAN_SPIRV_INCLUDE_DIR "${spirv_headers_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+        endif()
+    endif()
+
     include(cmake/LlamaSource.cmake)
     set(LLAMA_BUILD_COMMIT "${ASSISTLEXFLOW_LLAMA_REVISION}")
     set(LLAMA_BUILD_NUMBER 0)
@@ -28,8 +63,38 @@ if(ALF_BUILD_LLAMA)
     set(LLAMA_USE_PREBUILT_UI OFF)
     set(LLAMA_OPENSSL OFF)
     set(LLAMA_USE_SYSTEM_GGML OFF)
-    set(GGML_BACKEND_DL OFF)
+    if(ALF_BACKEND_DL)
+        set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+        set(GGML_BACKEND_DIR "" CACHE PATH "" FORCE)
+    else()
+        set(GGML_BACKEND_DL OFF)
+    endif()
     FetchContent_MakeAvailable(llama_cpp)
+    if(ALF_BACKEND_DL)
+        if(APPLE)
+            set(_ALF_DL_ORIGIN "@loader_path")
+        elseif(UNIX)
+            set(_ALF_DL_ORIGIN "$ORIGIN")
+        endif()
+        if(DEFINED _ALF_DL_ORIGIN)
+            if(TARGET llama-server)
+                set_target_properties(llama-server PROPERTIES
+                    INSTALL_RPATH "${_ALF_DL_ORIGIN};${_ALF_DL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR};${_ALF_DL_ORIGIN}/../_libs")
+            endif()
+            foreach(_t IN ITEMS llama ggml ggml-base llama-server-impl mtmd ggml-cpu ggml-vulkan ggml-metal ggml-cuda)
+                if(TARGET ${_t})
+                    set_target_properties(${_t} PROPERTIES
+                        INSTALL_RPATH "${_ALF_DL_ORIGIN};${_ALF_DL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR};${_ALF_DL_ORIGIN}/../_libs")
+                endif()
+            endforeach()
+        endif()
+        if(TARGET llama-server-impl)
+            install(TARGETS llama-server-impl
+                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            )
+        endif()
+    endif()
 else()
     set(_ALF_VENDOR_DIR "")
     foreach(_cand IN ITEMS
@@ -131,8 +196,6 @@ if(WIN32)
 endif()
 
 target_compile_definitions(assistlexflow
-    PUBLIC
-        ASSISTLEXFLOW_VERSION_STRING="${PROJECT_VERSION}"
     PRIVATE
         CPPHTTPLIB_TCP_NODELAY=1
         CPPHTTPLIB_LISTEN_BACKLOG=512
@@ -192,6 +255,17 @@ if(ASSISTLEXFLOW_BUILD_TESTS AND BUILD_TESTING)
         target_compile_options(assistlexflow_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME assistlexflow_tests COMMAND assistlexflow_tests)
+
+    add_executable(alf_c99_smoke_test
+        tests/c99_smoke_test.c
+    )
+    set_target_properties(alf_c99_smoke_test PROPERTIES
+        C_STANDARD 99
+        C_EXTENSIONS OFF
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+    target_link_libraries(alf_c99_smoke_test PRIVATE assistlexflow)
+    add_test(NAME alf_c99_smoke_test COMMAND alf_c99_smoke_test)
 endif()
 
 if(ASSISTLEXFLOW_BUILD_BENCHMARKS)
@@ -246,7 +320,7 @@ endif()
 if(ALF_ENABLE_CLI)
     if(DEFINED ALF_INSTALL_ORIGIN)
         set_target_properties(assistlexflow_cli PROPERTIES
-            INSTALL_RPATH "${ALF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR}")
+            INSTALL_RPATH "${ALF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR};${ALF_INSTALL_ORIGIN}/../_libs")
     endif()
     install(TARGETS assistlexflow_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
@@ -257,7 +331,7 @@ if(TARGET assistlexflow_node)
     else()
         set(ALF_NODE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/assistlexflow")
         if(DEFINED ALF_INSTALL_ORIGIN)
-            set_target_properties(assistlexflow_node PROPERTIES INSTALL_RPATH "${ALF_INSTALL_ORIGIN}/..")
+            set_target_properties(assistlexflow_node PROPERTIES INSTALL_RPATH "${ALF_INSTALL_ORIGIN}/..;${ALF_INSTALL_ORIGIN}")
         endif()
     endif()
     install(TARGETS assistlexflow_node

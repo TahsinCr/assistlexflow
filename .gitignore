@@ -1,4 +1,4 @@
-/build/
+build/
 /dist/
 /data/models/*
 !/data/models/.gitkeep

@@ -68,6 +68,7 @@ void print_usage() {
     std::cout
         << "assistlexflow " << alf_version() << " - C++20 local LLM optimization & relay runtime\n\n"
         << "Usage:\n"
+        << "  assistlexflow --version | -V | version\n"
         << "  assistlexflow info\n"
         << "  assistlexflow serve --model <gguf> [--auto] [--port 8080] [--device CUDA0|none] [--context 65536]\n"
         << "                      [--parallel 1] [--threads N] [--ngl N|all|auto] [--reasoning auto|on|off]\n"
@@ -705,6 +706,10 @@ int main(int argc, char ** argv) {
     const std::string action = argv[1];
     if (action == "-h" || action == "--help") {
         print_usage();
+        return 0;
+    }
+    if (action == "-V" || action == "--version" || action == "version") {
+        std::cout << alf_version() << '\n';
         return 0;
     }
     try {
