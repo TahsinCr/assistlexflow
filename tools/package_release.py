@@ -223,7 +223,7 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
             candidates.append(item)
 
     def _sort_key(p: Path) -> tuple[int, str]:
-        if re.search(r"(\.so\.\d+|\.\d+\.dylib)$", p.name):
+        if re.search(r"(\.so\.\d+|[^.\d]\.\d+\.dylib)$", p.name):
             return (0, p.name)
         if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+\.dylib)$", p.name):
             return (2, p.name)

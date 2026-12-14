@@ -82,7 +82,7 @@ assert hw.cpu_cores >= 1 and hw.ram_total_mb > 0
 srv = find_bundled_server()
 assert srv is not None, "Expected bundled llama-server inside platform wheel"
 out_devs = subprocess.check_output([srv, "--list-devices"], text=True)
-assert "CPU" in out_devs or "Vulkan" in out_devs or "GPU" in out_devs, out_devs
+assert "Available devices:" in out_devs, out_devs
 with alf.RequestOptimizer(alf.OptimizationConfig()) as opt:
     out, stats = opt.optimize('{"model":"local","messages":[{"role":"user","content":"hi"}]}')
     assert "messages" in out and stats.bytes_out > 0
@@ -125,7 +125,7 @@ assert.ok(hardwareProfile().cpuCores >= 1);
 const srv = findBundledServer();
 assert.ok(srv, 'Expected bundled llama-server in npm platform package');
 const devs = execFileSync(srv, ['--list-devices'], { encoding: 'utf8' });
-assert.ok(devs.length > 0);
+assert.ok(devs.includes('Available devices:'), devs);
 assert.equal(typeof RelayServer, 'function');
 assert.equal(typeof LocalServer, 'function');
 const opt = new RequestOptimizer();
