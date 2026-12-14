@@ -1,21 +1,37 @@
 # AssistLexFlow API Reference
 
-AssistLexFlow exposes four aligned interfaces:
-1. **C99 Public ABI** ([include/assistlexflow/assistlexflow.h](include/assistlexflow/assistlexflow.h)) — symbol prefix `alf_*`
-2. **C++20 Core** (`include/assistlexflow/{types,optimizer,relay,local_server,client,system}.hpp`) — namespace `assistlexflow`
-3. **Python 3.10+ SDK** (`assistlexflow`)
-4. **Node.js 18+ ESM / TypeScript SDK** (`assistlexflow`, `.mjs` + `.d.mts`)
+AssistLexFlow exposes four aligned interfaces sharing the same naming, hardware detection, and catalog conventions as [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow):
+1. **C99 Public ABI** ([include/assistlexflow/assistlexflow.h](../include/assistlexflow/assistlexflow.h)) — symbol prefix `alf_*`
+2. **C++20 Core** ([include/assistlexflow/assistlexflow.hpp](../include/assistlexflow/assistlexflow.hpp)) — namespace `assistlexflow`
+3. **Python 3.10+ SDK** (`assistlexflow`, `pip install assistlexflow` / `pip install "assistlexflow[cuda]"`)
+4. **Node.js 18+ ESM / TypeScript SDK** (`assistlexflow`, `.mjs` + `.d.mts`, subpath exports `./runtime`, `./models`, `./optimizer`, `./relay`, `./server`)
 
-## 1. Runtime & Hardware Discovery
+## 1. Runtime, Capabilities & Hardware Discovery
 
 | Layer | Function / Method | Notes |
 | --- | --- | --- |
-| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `0x000200` ABI (`v0.2.0`) |
-| Python | `version()`, `abi_version()`, `hardware_profile()` | Returns `HardwareProfile` |
-| Node.js | `version()`, `abiVersion()`, `hardwareProfile()` | Returns `HardwareProfile` (`bestDevice`, `vramFreeMb`, `cudaAvailable`, etc.) |
-| CLI | `assistlexflow info` | Prints host hardware & backend JSON |
+| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.0.0-beta` / `0x010000` ABI |
+| C++20 | `assistlexflow::version()`, `assistlexflow::abi_version()`, `probe_hardware()` | `HardwareProfile` struct |
+| Python | `version()`, `abi_version()`, `capabilities()`, `hardware_profile()` | Returns `Capabilities` & `HardwareProfile` |
+| Node.js | `version()`, `abiVersion()`, `capabilities()`, `hardwareProfile()` | CamelCase fields (`bestBackend`, `vramFreeMb`, `cudaPluginAvailable`, etc.) |
+| CLI | `assistlexflow info`, `assistlexflow --version` | Prints host hardware & backend JSON or version string |
 
-## 2. `RequestOptimizer`
+`Capabilities` reports:
+- `version` / `abi_version` / `abi_version_code`
+- `best_backend` (`"cuda"`, `"metal"`, `"vulkan"`, `"cpu"`), `cuda_available`, `vulkan_available`, `metal_available`
+- `bundled_server_available` (whether `llama-server` is bundled inside the wheel / platform package)
+- `cuda_plugin_available` (whether `assistlexflow-cuda` / `@tahsincr/assistlexflow-cuda-*` is present)
+
+## 2. Model Catalog & Recommendations
+
+Built-in family catalog loaded from `manifests/models.catalog.json` (`qwen3.5-2b-mtp`, `qwen3.5-4b-mtp`, `gemma-4-e2b`, `gemma-4-e4b`, `nemotron-3.5-bolt-dflash`):
+
+| Layer | Symbol / Import | Notes |
+| --- | --- | --- |
+| Python | `DEFAULT_CATALOG`, `ModelSpec`, `ModelRegistry`, `DEFAULT_REGISTRY`, `recommend_model(role=None, max_vram_mb=None)` | Hardware-aware selection from VRAM or explicit budget |
+| Node.js | `import { DEFAULT_CATALOG, ModelRegistry, defaultRegistry, recommendModel } from 'assistlexflow/models'` (also re-exported from `'assistlexflow'`) | `listModels(role?)`, `get(family)`, `register(spec)`, `recommend(role?, maxVramMb?)` |
+
+## 3. `RequestOptimizer`
 
 Losslessly compacts and stabilizes OpenAI `/v1/chat/completions` payloads before they hit `llama-server`:
 - `compact_all_tool_json`, `compact_tools`, `compact_tool_arguments` (strict RFC 8259 JSON minification)
@@ -26,7 +42,14 @@ Losslessly compacts and stabilizes OpenAI `/v1/chat/completions` payloads before
 - `ensure_cache_prompt`, `default_slot_id`, `default_reasoning` (`unset | off | on`)
 - `sampling_profile`: `unset | tool_strict | balanced | voice_fast` (non-overriding; preserves explicit request parameters and omits `repeat_penalty` when `tools` or `response_format` JSON constraints are active)
 
-## 3. `RelayServer`
+| Layer | Import / Header | Entry Points |
+| --- | --- | --- |
+| C99 ABI | `assistlexflow.h` | `alf_optimizer_create`, `alf_optimizer_optimize_request`, `alf_optimizer_optimize_request_ex`, `alf_optimizer_free`, `alf_string_free` |
+| C++20 | `optimizer.hpp` | `assistlexflow::RequestOptimizer` |
+| Python | `from assistlexflow import RequestOptimizer, OptimizationConfig, OptimizationStats` | `.optimize(payload, slot_override=None, reasoning_override=None, profile_override=None)` |
+| Node.js | `import { RequestOptimizer } from 'assistlexflow/optimizer'` | `.optimize(payload, options?)` -> `{ body, stats }` |
+
+## 4. `RelayServer`
 
 Loopback-only HTTP/1.1 proxy with connection pooling, `TCP_NODELAY` SSE streaming, and optional runaway repetition termination (`enable_repetition_guard`).
 
@@ -46,8 +69,8 @@ Loopback-only HTTP/1.1 proxy with connection pooling, `TCP_NODELAY` SSE streamin
 | `X-AssistLexFlow-Reasoning: off \| on \| unset` | Overrides request reasoning budget hint without mutating unrelated fields. |
 | `X-AssistLexFlow-Profile: tool \| balanced \| voice` | Applies `SamplingProfile` defaults for that request. |
 
-## 4. `LocalServer` & Auto-Scaling
+## 5. `LocalServer` & Auto-Scaling
 
-`LocalServer` (`alf_server_*` / `LocalServerProcess`) spawns `llama-server` on `127.0.0.1` (ephemeral port `0` supported) with Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`).
+`LocalServer` (`alf_server_*` / `LocalServerProcess`) spawns `llama-server` on `127.0.0.1` (ephemeral port `0` supported) with Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`) and automatic resolution of bundled `llama-server` binaries and optional `assistlexflow-cuda` plugins.
 - Default context baseline: **`65536`**
 - When `auto_scale = true`: `plan_server_config()` inspects host VRAM/RAM/CPU cores to pick `--device`, `--threads`, `--flash-attn`, `-ctk`/`-ctv q8_0` (on tight VRAM), `--fit`, and `--ngl` while respecting every explicit user override (`n_gpu_layers`, `batch_size`, `ubatch_size`, `kv_unified`, `no_mmap`, `mlock`, `no_kv_offload`, `spec_type`, `draft_model`, `draft_n_max`, `extra_args`).

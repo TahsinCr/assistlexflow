@@ -4,7 +4,7 @@
 [![Python 3.10+][python-shield]][python-url]
 [![Node.js 18+][node-shield]][node-url]
 [![C99 / C++20][native-shield]][api-url]
-[![TypeScript declarations][typescript-shield]][api-url]
+[![TypeScript tanımları][typescript-shield]][api-url]
 [![GPL-3.0-only][license-shield]][license-url]
 
 [English](README.md) | **Türkçe**
@@ -23,12 +23,25 @@ Agent Uygulaması  ──▶  AssistLexFlow (C++20 / C99 ABI)  ──▶  llama-
 | Kayıpsız token optimizasyonu | Strict RFC 8259 araç JSON sıkıştırma, argüman sıkıştırma, kanonik araç sıralama, gereksiz şema alanı budama ve kod bloklarını koruyan boşluk sadeleştirme. |
 | Bellek ve uzun context koruma | Tekrarlayan araç çıktısı tekilleştirme (`--dedup-tools`), önemli orta-bölüm `facts` özetlerini koruyan eski çıktı budama (`--prune-old-tools`) ve `65536` varsayılan context tabanı. |
 | KV-cache ve canlı kararlılık | Prefix `cache_prompt` sabitleme, çoklu slot yönlendirme (`X-AssistLexFlow-Slot`, `id_slot`), `SamplingProfile` (`tool_strict`, `balanced`, `voice_fast`), `GET /props` geçişi ve `SseRepetitionGuard`. |
-| Otomatik ölçekleme ve izolasyon | Çapraz platform donanım taraması (`probe_hardware()`), `plan_server_config()` (`--auto`), açık override koruması ve Linux OOM alt süreç izolasyonu (`setsid()`, `oom_score_adj = 900`). |
-| Çoklu dil SDK ve CLI | C99 ABI (`alf_*`), C++20 çekirdek, tipli Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK (`.d.mts`) ve `assistlexflow` CLI. |
+| Otomatik ölçekleme ve izolasyon | Çapraz platform donanım taraması (`hardware_profile()`), `ModelRegistry` önerisi, `plan_server_config()` (`--auto`), açık override koruması ve Linux OOM alt süreç izolasyonu (`setsid()`, `oom_score_adj = 900`). |
+| Çoklu dil SDK ve CLI | C99 ABI (`alf_*`), C++20 başlığı (`assistlexflow.hpp`), tipli Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK (`.d.mts`) ve `assistlexflow` CLI. |
 
-## Kurulum ve Ortam Değişkenleri
+## AssistLexFlow 1.0.0-beta Kurulumu
 
-SDK kurulduktan sonra Python veya Node.js bağlayıcıları sistem kütüphane yolunda değilse aşağıdaki ortam değişkenlerini tanımlayın:
+Python ve Node.js paketleri sıfır-ayar çalışacak şekilde kurulur — platform wheel'leri ve `@tahsincr/assistlexflow-*` paketleri `libassistlexflow`, `assistlexflow_node.node`, `assistlexflow` CLI, `llama-server` ve dinamik CPU + Vulkan (macOS'ta Metal) backend'lerini birlikte getirir:
+
+```sh
+# Python (Linux/Windows'ta CPU + Vulkan, macOS'ta CPU + Metal)
+pip install assistlexflow
+
+# Opsiyonel NVIDIA CUDA eklentisi ile (CPU + Vulkan yanında CUDA backend'i ekler)
+pip install "assistlexflow[cuda]"
+
+# Node.js 18+ (uygun @tahsincr/assistlexflow-* platform paketini otomatik kurar)
+npm install assistlexflow
+```
+
+[GitHub Releases][version-url] arşivinden elle kurulum veya kaynak derlemesinde sistem yolunda değilse aşağıdaki ortam değişkenlerini tanımlayın:
 
 | Platform | `ASSISTLEXFLOW_LIB` (Paylaşımlı Kütüphane) | `ASSISTLEXFLOW_NODE_ADDON` (Node Addon) |
 | --- | --- | --- |
@@ -41,6 +54,54 @@ export ASSISTLEXFLOW_LIB=/path/to/assistlexflow/lib/libassistlexflow.so
 export ASSISTLEXFLOW_NODE_ADDON=/path/to/assistlexflow/lib/assistlexflow/assistlexflow_node.node
 ```
 
+## SDK Hızlı Başlangıç
+
+**Python 3.10+:**
+
+```python
+import assistlexflow as alf
+
+print(alf.capabilities())
+spec = alf.recommend_model()
+
+with alf.LocalServer(alf.ServerConfig(model="data/models/Qwen3.5-2B-Q4_K_S.gguf", auto_scale=True)) as srv:
+    srv.wait_ready()
+    opt_cfg = alf.OptimizationConfig(
+        compact_all_tool_json=True,
+        compact_tool_schemas=True,
+        sort_tools_canonically=True,
+        ensure_cache_prompt=True,
+        sampling_profile=alf.SamplingProfile.BALANCED,
+    )
+    with alf.RelayServer(alf.RelayConfig(upstream=srv.base_url, port=8081, optimization=opt_cfg)) as relay:
+        print("Relay hazır:", relay.base_url)
+```
+
+**Node.js 18+ / TypeScript:**
+
+```js
+import { capabilities, recommendModel, RequestOptimizer, RelayServer, LocalServer } from 'assistlexflow';
+
+console.log(capabilities(), recommendModel());
+
+const opt = new RequestOptimizer({ compactAllToolJson: true, ensureCachePrompt: true, samplingProfile: 'balanced' });
+const { body, stats } = opt.optimize({ model: 'local', messages: [{ role: 'user', content: 'Merhaba' }] });
+opt.close();
+```
+
+**C++20:**
+
+```cpp
+#include <assistlexflow/assistlexflow.hpp>
+#include <iostream>
+
+int main() {
+    std::cout << assistlexflow::version() << '\n';
+    auto hw = assistlexflow::probe_hardware();
+    std::cout << hw.best_backend << " VRAM=" << hw.vram_total_mb << " MB\n";
+}
+```
+
 ## Yerel Derleme ve Çalıştırma
 
 CMake 3.24+, Ninja ve C++20 destekli bir derleyici gerekir. Upstream `llama.cpp` yapılandırma sırasında [cmake/LlamaSource.cmake](cmake/LlamaSource.cmake) üzerinden indirilir (çevrimdışı için `-DASSISTLEXFLOW_LLAMA_ARCHIVE=/yol/llama.tar.gz`).
@@ -50,23 +111,19 @@ CMake 3.24+, Ninja ve C++20 destekli bir derleyici gerekir. Upstream `llama.cpp`
 make sdk
 make test
 
-# 2. Gömülü llama-server ile birlikte derle (CUDA veya CPU)
-make cuda   # veya: make cpu
-./build/cuda/bin/assistlexflow info
+# 2. Gömülü llama-server ile birlikte derle (dinamik Vulkan veya CUDA)
+cmake --preset package-vulkan && cmake --build --preset package-vulkan
+./build/package-vulkan/bin/assistlexflow info
 ```
 
-Hızlı başlatma:
+Hızlı CLI kullanımı:
 
 ```sh
-./build/cuda/bin/assistlexflow serve \
-  --model data/models/Qwen3.5-2B-Q4_K_S.gguf --auto --context 65536 --port 8080
-
-./build/cuda/bin/assistlexflow relay \
-  --upstream http://127.0.0.1:8080 --port 8081 \
+assistlexflow serve --model data/models/Qwen3.5-2B-Q4_K_S.gguf --auto --context 65536 --port 8080
+assistlexflow relay --upstream http://127.0.0.1:8080 --port 8081 \
   --compact-all-tools --compact-schemas --sort-tools --dedup-tools \
   --cache-prompt --profile balanced --repetition-guard
-
-./build/cuda/bin/assistlexflow chat "Merhaba" --base-url http://127.0.0.1:8081/v1
+assistlexflow chat "Merhaba" --base-url http://127.0.0.1:8081/v1
 ```
 
 Ayrıntılar için [docs/BUILDING.md](docs/BUILDING.md), [docs/API.md](docs/API.md) ve [benchmarks/README.md](benchmarks/README.md) dosyalarına bakın.
@@ -77,6 +134,7 @@ AssistLexFlow **GPL-3.0-only** lisansı altındadır ([LICENSE](LICENSE), [COPYR
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistlexflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistlexflow/actions/workflows/ci.yml?query=branch%3Amain
+[version-url]: https://github.com/TahsinCr/assistlexflow/releases/tag/v1.0.0-beta
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white

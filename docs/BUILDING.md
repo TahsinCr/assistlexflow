@@ -5,14 +5,17 @@
 - **CMake:** 3.24 or newer
 - **Generator:** Ninja (recommended)
 - **Compiler:** C++20 and C99/C11 toolchain (`gcc`/`g++` 12+, `clang` 15+, Xcode CLT on macOS, or MSVC 2022+)
-- **Optional GPU SDKs:** CUDA Toolkit (`cuda` preset), Vulkan SDK (`vulkan` preset), Apple Metal via Xcode (`metal` preset)
-- **Optional SDK Test Runtimes:** Python 3.10+ (`unittest`) and Node.js 18+ (`--test`)
+- **Optional GPU SDKs:** Vulkan SDK (`package-vulkan` / `vulkan`), CUDA Toolkit (`package-cuda` / `cuda`), Apple Metal via Xcode (`package-metal` / `metal`)
+- **Optional SDK Test & Packaging Tools:** Python 3.10+ (`build`, `wheel`, `twine`, `unittest`) and Node.js 18+ (`npm`, `--test`)
 
 ## CMake Presets
 
 | Preset | Purpose | Output Directory |
 | --- | --- | --- |
-| `sdk` | Shared `libassistlexflow`, CLI, Node.js N-API addon, and C++ unit tests (`ALF_BUILD_LLAMA=OFF`) | `build/sdk` |
+| `sdk` | Shared `libassistlexflow`, CLI, Node.js N-API addon, and tests (`ALF_BUILD_LLAMA=OFF`) | `build/sdk` |
+| `package-vulkan` | Portable shared `libassistlexflow` + dynamic CPU + Vulkan `llama-server` backends (`ALF_BACKEND_DL=ON`) | `build/package-vulkan` |
+| `package-cuda` | Portable build with dynamic CUDA backend plugin (`ggml-cuda` target) | `build/package-cuda` |
+| `package-metal` | Portable macOS arm64 shared runtime + dynamic CPU + Metal backends | `build/package-metal` |
 | `cpu` | Bundled `llama-server` (CPU) + `assistlexflow` + tests + benchmarks | `build/cpu` |
 | `cuda` | Bundled `llama-server` (CUDA) + `assistlexflow` + tests + benchmarks | `build/cuda` |
 | `vulkan` | Bundled `llama-server` (Vulkan) + `assistlexflow` + tests + benchmarks | `build/vulkan` |
@@ -28,9 +31,10 @@ make sdk
 make test
 make install PREFIX=/tmp/assistlexflow-prefix
 
-# Bundled CUDA or CPU server
-make cuda JOBS=4
-make test-cuda
+# Portable dynamic backend build (CPU + Vulkan)
+cmake --preset package-vulkan
+cmake --build --preset package-vulkan --parallel
+ctest --test-dir build/package-vulkan --output-on-failure
 
 # Python editable install & tests
 python -m pip install --no-build-isolation --no-deps -e .
@@ -40,12 +44,22 @@ make test-python
 make test-node
 ```
 
+## Packaging & Release Verification
+
+`tools/package_release.py` builds the Python sdist/platform `.whl`, optional `assistlexflow_cuda` `.whl`, npm main `.tgz`, npm platform `@tahsincr/assistlexflow-*` `.tgz`, optional `@tahsincr/assistlexflow-cuda-*` `.tgz`, native archive, and `SHA256SUMS`:
+
+```sh
+python3 tools/package_release.py --check-version
+python3 tools/package_release.py --build-dir build/package-vulkan --cuda-build-dir build/package-cuda --backend-label vulkan --output-dir dist
+python3 tools/ci_sdk.py dist
+```
+
 ## Installed Artifacts (`cmake --install`)
 
-Installing from the `sdk` preset places:
+Installing from the `package-vulkan` or `sdk` preset places:
 - `lib/libassistlexflow.so*` (or `.dylib` / `bin/assistlexflow.dll`)
 - `lib/cmake/AssistLexFlow/AssistLexFlowConfig.cmake` (`alf::assistlexflow`)
 - `lib/assistlexflow/assistlexflow_node.node`
-- `bin/assistlexflow`
+- `bin/assistlexflow`, `bin/llama-server`, and dynamic backend modules (`libggml-cpu.so`, `libggml-vulkan.so`, etc.)
 - `include/assistlexflow/*.h{,pp}`
-- `share/doc/assistlexflow/` (license, docs, manifests)
+- `share/assistlexflow/` (license, docs, manifests)

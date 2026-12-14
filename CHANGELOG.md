@@ -4,6 +4,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.0.0-beta] - 2026-12-14
+
+### Added
+
+- Dynamic GGML backend packaging (`ALF_BACKEND_DL=ON`) with `package-vulkan`, `package-cuda`, and `package-metal` CMake presets for zero-config Python platform wheels and npm `optionalDependencies` packages.
+- Optional CUDA plugin packages (`assistlexflow[cuda]` / `assistlexflow-cuda` on PyPI and `@tahsincr/assistlexflow-cuda-*` on npm) plus `configure_cuda_backend_env()` / `configureCudaBackendEnv()` auto-discovery.
+- C++20 umbrella header (`include/assistlexflow/assistlexflow.hpp`), strict C99 smoke test (`tests/c99_smoke_test.c`), `Capabilities` (`capabilities()`), and `ModelRegistry` (`DEFAULT_CATALOG`, `recommend_model()` / `recommendModel()` via `manifests/models.catalog.json`) aligned with `AssistVoxFlow`.
+- CLI `--version` / `-V` / `version` flag and `tools/package_release.py` + `tools/ci_sdk.py` zero-config consumer verification suite.
+
+### Changed
+
+- Promote release and C ABI baseline to `1.0.0-beta` (`0x010000`, Python PEP 440 `1.0.0b0`).
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
