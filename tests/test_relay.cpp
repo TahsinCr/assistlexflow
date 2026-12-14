@@ -435,18 +435,28 @@ ALF_TEST(relay_retries_once_on_stale_pooled_keepalive_socket) {
     RelayServer relay(cfg);
     relay.start();
 
-    httplib::Client cli("127.0.0.1", relay.port());
-    auto r1 = cli.Post("/v1/chat/completions", R"({"a":1})", "application/json");
-    ALF_CHECK(r1 && r1->status == 200);
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    auto r2 = cli.Post("/v1/chat/completions", R"({"a":2})", "application/json");
-    ALF_CHECK(r2 && r2->status == 200);
-    ALF_CHECK_EQ(r2->body, R"({"n":2})");
+    try {
+        httplib::Client cli("127.0.0.1", relay.port());
+        auto r1 = cli.Post("/v1/chat/completions", R"({"a":1})", "application/json");
+        ALF_CHECK(r1 && r1->status == 200);
+        for (int wait_ms = 0; wait_ms < 500 && served.load(std::memory_order_relaxed) < 1; wait_ms += 10) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto r2 = cli.Post("/v1/chat/completions", R"({"a":2})", "application/json");
+        ALF_CHECK(r2 && r2->status == 200);
+        ALF_CHECK_EQ(r2->body, R"({"n":2})");
 
-    relay.stop();
-    close_test_socket(listen_fd);
-    if (server_thread.joinable()) server_thread.join();
-    ALF_CHECK_EQ(served.load(), 2);
+        relay.stop();
+        close_test_socket(listen_fd);
+        if (server_thread.joinable()) server_thread.join();
+        ALF_CHECK_EQ(served.load(), 2);
+    } catch (...) {
+        relay.stop();
+        close_test_socket(listen_fd);
+        if (server_thread.joinable()) server_thread.join();
+        throw;
+    }
 }
 
 ALF_TEST(relay_propagates_client_disconnect_to_upstream_stream) {
