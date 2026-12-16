@@ -18,7 +18,6 @@ from ctypes import (
     c_uint32,
     c_uint64,
     c_void_p,
-    sizeof,
 )
 from ctypes.util import find_library
 from pathlib import Path
