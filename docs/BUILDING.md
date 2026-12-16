@@ -49,9 +49,20 @@ make test-node
 `tools/package_release.py` builds the Python sdist/platform `.whl`, optional `assistlexflow_cuda` `.whl`, npm main `.tgz`, npm platform `@tahsincr/assistlexflow-*` `.tgz`, optional `@tahsincr/assistlexflow-cuda-*` `.tgz`, native archive, and `SHA256SUMS`:
 
 ```sh
-python3 tools/package_release.py --check-version
+python3 tools/package_release.py --check-version --release-tag
 python3 tools/package_release.py --build-dir build/package-vulkan --cuda-build-dir build/package-cuda --backend-label vulkan --output-dir dist
 python3 tools/ci_sdk.py dist
+```
+
+The source and npm release version use SemVer (`1.0.0-beta`), Python distributions use PEP 440 (`1.0.0b0`), and CMake/native ABI use `1.0.0` (`0x010000`).
+
+### PyPI and npm Release Bootstrap
+
+Run `.github/workflows/release.yml` manually with **Publish** disabled to build and validate `verified-release`. Before tagging `v1.0.0-beta`, configure PyPI pending publishers (`assistlexflow` and `assistlexflow-cuda` on environment `pypi`), perform the one-time initial npm publish from `verified-release` (`assistlexflow-1.0.0-beta.tgz` and `@tahsincr/assistlexflow-*` tarballs under `--tag beta`), and add npm Trusted Publishing (`workflow: release.yml`, environment `npm`). Then tag and push:
+
+```sh
+git tag -s v1.0.0-beta RELEASE_COMMIT_SHA -m "Release v1.0.0-beta"
+git push origin refs/tags/v1.0.0-beta
 ```
 
 ## Installed Artifacts (`cmake --install`)

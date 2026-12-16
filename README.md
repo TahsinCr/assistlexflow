@@ -32,13 +32,13 @@ Default Python and Node.js packages install ready to run zero-config — platfor
 
 ```sh
 # Python (CPU + Vulkan on Linux/Windows, CPU + Metal on macOS)
-pip install assistlexflow
+python -m pip install assistlexflow==1.0.0b0
 
 # Python with optional NVIDIA CUDA backend plugin (adds CUDA alongside CPU + Vulkan)
-pip install "assistlexflow[cuda]"
+python -m pip install "assistlexflow[cuda]==1.0.0b0"
 
 # Node.js 18+ (automatically installs the matching @tahsincr/assistlexflow-* platform package)
-npm install assistlexflow
+npm install assistlexflow@1.0.0-beta
 ```
 
 For manual/offline native archive extraction from [GitHub Releases][version-url] or source builds, set `ASSISTLEXFLOW_LIB` and `ASSISTLEXFLOW_NODE_ADDON`:

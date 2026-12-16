@@ -32,13 +32,13 @@ Python ve Node.js paketleri sıfır-ayar çalışacak şekilde kurulur — platf
 
 ```sh
 # Python (Linux/Windows'ta CPU + Vulkan, macOS'ta CPU + Metal)
-pip install assistlexflow
+python -m pip install assistlexflow==1.0.0b0
 
 # Opsiyonel NVIDIA CUDA eklentisi ile (CPU + Vulkan yanında CUDA backend'i ekler)
-pip install "assistlexflow[cuda]"
+python -m pip install "assistlexflow[cuda]==1.0.0b0"
 
 # Node.js 18+ (uygun @tahsincr/assistlexflow-* platform paketini otomatik kurar)
-npm install assistlexflow
+npm install assistlexflow@1.0.0-beta
 ```
 
 [GitHub Releases][version-url] arşivinden elle kurulum veya kaynak derlemesinde sistem yolunda değilse aşağıdaki ortam değişkenlerini tanımlayın:
