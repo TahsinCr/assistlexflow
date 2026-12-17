@@ -100,6 +100,89 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  cuda:
+    name: CUDA Plugin / ${{ matrix.name }}
+    if: inputs.package-native || github.event_name == 'push'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-cuda, os: ubuntu-24.04}
+          - {name: windows-cuda, os: windows-2022}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install Linux CUDA 12.6 Toolkit
+        if: runner.os == 'Linux'
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          rm -f cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cuda-nvcc-12-6 libcublas-dev-12-6 cuda-cudart-dev-12-6
+          echo "/usr/local/cuda-12.6/bin" >> "$GITHUB_PATH"
+          echo "CUDA_HOME=/usr/local/cuda-12.6" >> "$GITHUB_ENV"
+      - uses: Jimver/cuda-toolkit@v0.2.25
+        if: runner.os == 'Windows'
+        with:
+          cuda: '12.6.3'
+          sub-packages: '["nvcc", "cublas_dev", "cudart"]'
+      - uses: actions/cache@v6
+        with:
+          path: .ci-deps/llama-src
+          key: llama-src-${{ hashFiles('cmake/LlamaSource.cmake') }}
+      - name: Fetch pinned llama.cpp archive
+        shell: bash
+        run: |
+          archive=".ci-deps/llama-src/llama.cpp.tar.gz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p .ci-deps/llama-src
+            rev=$(sed -n 's/^set(ASSISTLEXFLOW_LLAMA_REVISION "\([^"]*\)")/\1/p' cmake/LlamaSource.cmake)
+            sha=$(sed -n 's/^set(ASSISTLEXFLOW_LLAMA_SHA256 "\([^"]*\)")/\1/p' cmake/LlamaSource.cmake)
+            curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+              "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/$rev" -o "$archive.tmp"
+            python -c "import hashlib, sys; assert hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest() == sys.argv[2]" "$archive.tmp" "$sha"
+            mv "$archive.tmp" "$archive"
+          fi
+          echo "ASSISTLEXFLOW_LLAMA_ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Build and package CUDA backend plugin
+        shell: bash
+        run: |
+          python -m pip install build wheel twine
+          extra_args=()
+          if [ "$RUNNER_OS" != Windows ]; then
+            extra_args+=(-G Ninja)
+          fi
+          cmake -S . -B build-cuda "${extra_args[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DALF_BUILD_SHARED=ON \
+            -DALF_BUILD_LLAMA=ON \
+            -DALF_BACKEND_DL=ON \
+            -DGGML_VULKAN=OFF \
+            -DGGML_CUDA=ON \
+            -DGGML_METAL=OFF \
+            -DALF_ENABLE_CLI=OFF \
+            -DALF_ENABLE_NODE_BINDING=OFF \
+            -DASSISTLEXFLOW_BUILD_TESTS=OFF \
+            -DASSISTLEXFLOW_BUILD_BENCHMARKS=OFF \
+            "-DCMAKE_CUDA_ARCHITECTURES=75-real;80-real;86-real;89-real;90"
+          cmake --build build-cuda --config Release --target ggml-cuda --parallel 4
+          python tools/package_release.py --cuda-only --cuda-build-dir build-cuda --output-dir cuda-dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cuda-${{ matrix.name }}
+          path: cuda-dist/*
+          if-no-files-found: error
+          compression-level: 0
+
   sdk-packages:
     runs-on: ubuntu-24.04
     steps:
