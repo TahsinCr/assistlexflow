@@ -424,6 +424,12 @@ ALF_TEST(relay_retries_once_on_stale_pooled_keepalive_socket) {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                 std::to_string(body.size()) + "\r\n\r\n" + body;
             (void)test_send(cfd, resp.data(), resp.size());
+#ifdef _WIN32
+            ::shutdown(cfd, SD_SEND);
+#else
+            ::shutdown(cfd, SHUT_WR);
+#endif
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
             close_test_socket(cfd);
             served.fetch_add(1, std::memory_order_relaxed);
         }
