@@ -67,6 +67,24 @@ jobs:
           path: .ci-ccache
           key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
+      - uses: actions/cache@v6
+        with:
+          path: .ci-deps/llama-src
+          key: llama-src-${{ hashFiles('cmake/LlamaSource.cmake') }}
+      - name: Fetch pinned llama.cpp archive
+        shell: bash
+        run: |
+          archive=".ci-deps/llama-src/llama.cpp.tar.gz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p .ci-deps/llama-src
+            rev=$(sed -n 's/^set(ASSISTLEXFLOW_LLAMA_REVISION "\([^"]*\)")/\1/p' cmake/LlamaSource.cmake)
+            sha=$(sed -n 's/^set(ASSISTLEXFLOW_LLAMA_SHA256 "\([^"]*\)")/\1/p' cmake/LlamaSource.cmake)
+            curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+              "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/$rev" -o "$archive.tmp"
+            python -c "import hashlib, sys; assert hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest() == sys.argv[2]" "$archive.tmp" "$sha"
+            mv "$archive.tmp" "$archive"
+          fi
+          echo "ASSISTLEXFLOW_LLAMA_ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Build, test, and package native platform
         shell: bash
         run: |
