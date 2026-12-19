@@ -37,11 +37,11 @@ Built-in GGUF catalog loaded from `manifests/models.catalog.json` (using the sam
 ## 3. `RequestOptimizer`
 
 Losslessly compacts and stabilizes OpenAI `/v1/chat/completions` payloads before they hit `llama-server`:
-- `compact_all_tool_json`, `compact_tools`, `compact_tool_arguments` (strict RFC 8259 JSON minification)
+- `compact_all_tool_json` (bool), `compact_tools` (list of tool names to compact), `compact_tool_arguments` (strict RFC 8259 JSON minification)
 - `compact_tool_schemas`, `prune_redundant_schema_fields`, `sort_tools_canonically` (KV-cache prefix stability)
 - `deduplicate_tool_outputs` (`dedup_min_bytes`)
 - `prune_old_tool_outputs` (`keep_recent_tool_turns`, `prune_min_bytes`, `prune_preview_bytes`) with salient middle-section `facts` retention
-- `normalize_text_whitespace` (skips fenced code blocks)
+- `normalize_text_whitespace` (normalizes `system` and non-JSON `tool` outputs only; skips fenced code blocks and leaves `user` messages untouched)
 - `ensure_cache_prompt`, `default_slot_id`, `default_reasoning` (`unset | off | on`)
 - `sampling_profile`: `unset | tool_strict | balanced | voice_fast` (non-overriding; preserves explicit request parameters and omits `repeat_penalty` when `tools` or `response_format` JSON constraints are active)
 
@@ -57,6 +57,8 @@ Losslessly compacts and stabilizes OpenAI `/v1/chat/completions` payloads before
 Loopback-only HTTP/1.1 proxy with connection pooling, `TCP_NODELAY` SSE streaming, and optional runaway repetition termination (`enable_repetition_guard`).
 
 ### Supported Endpoints
+
+`relay.base_url` / `relay.baseUrl` includes the `/v1` suffix (`http://127.0.0.1:<port>/v1`). Root-level endpoints (`/health`, `/props`, `/stats`) are served at the origin without `/v1`.
 
 | Endpoint | Behavior |
 | --- | --- |
@@ -76,4 +78,4 @@ Loopback-only HTTP/1.1 proxy with connection pooling, `TCP_NODELAY` SSE streamin
 
 `LocalServer` (`alf_server_*` / `LocalServerProcess`) spawns `llama-server` on `127.0.0.1` (ephemeral port `0` supported) with Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`) and automatic resolution of bundled `llama-server` binaries and optional `assistlexflow-cuda` plugins.
 - Default context baseline: **`65536`**
-- When `auto_scale = true`: `plan_server_config()` inspects host VRAM/RAM/CPU cores to pick `--device`, `--threads`, `--flash-attn`, `-ctk`/`-ctv q8_0` (on tight VRAM), `--fit`, and `--ngl` while respecting every explicit user override (`n_gpu_layers`, `batch_size`, `ubatch_size`, `kv_unified`, `no_mmap`, `mlock`, `no_kv_offload`, `spec_type`, `draft_model`, `draft_n_max`, `extra_args`).
+- When `auto_scale = true` (`autoScale: true` in Node.js): the C++20 planner `plan_server_config()` (called internally by `LocalServer`; not exported as a standalone Python/Node function) inspects host VRAM/RAM/CPU cores to pick `--device`, `--threads`, `--flash-attn`, `-ctk`/`-ctv q8_0` (on tight VRAM), `--fit`, and `--ngl` while respecting every explicit user override (`n_gpu_layers`, `batch_size`, `ubatch_size`, `kv_unified`, `no_mmap`, `mlock`, `no_kv_offload`, `spec_type`, `draft_model`, `draft_n_max`, `extra_args`).
