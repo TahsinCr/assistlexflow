@@ -223,9 +223,9 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
             candidates.append(item)
 
     def _sort_key(p: Path) -> tuple[int, str]:
-        if re.search(r"(\.so\.\d+|[^.\d]\.\d+\.dylib)$", p.name):
+        if re.search(r"(\.so\.\d+(?:\.\d+)?|[^.\d]\.\d+(?:\.\d+)?\.dylib)$", p.name):
             return (0, p.name)
-        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+\.dylib)$", p.name):
+        if re.search(r"(\.so\.\d+\.\d+\.\d+|[^.\d]\.\d+\.\d+\.\d+\.dylib)$", p.name):
             return (2, p.name)
         if p.name.endswith(".so") or p.name.endswith(".dylib") or p.name.endswith(".dll"):
             return (1, p.name)
@@ -233,10 +233,10 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
 
     for item in sorted(candidates, key=_sort_key):
         resolved = item.resolve()
-        # Keep both SONAME/major dylib and unversioned libassistlexflow.* while skipping redundant full version copies.
+        # Keep both SONAME/major.minor dylib and unversioned libassistlexflow.* while skipping redundant 3-part copies.
         if resolved in seen_targets and not item.name.startswith("libassistlexflow."):
             continue
-        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+)", item.name) and resolved in seen_targets:
+        if re.search(r"(\.so\.\d+\.\d+\.\d+|[^.\d]\.\d+\.\d+\.\d+\.dylib)$", item.name) and resolved in seen_targets:
             continue
         if item.name not in seen_names:
             seen_names.add(item.name)
