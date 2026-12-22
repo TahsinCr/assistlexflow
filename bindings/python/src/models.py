@@ -49,10 +49,21 @@ class ModelSpec:
     min_ram_mb: int = 4096
     download_size_mb: float | None = None
     mtp: bool = False
+    estimated_vram_mb: int = 0
+    estimated_ram_mb: int = 0
+    max_context: int = 65536
+    languages: tuple[str, ...] = ()
+    language_count: int = 0
+    multilingual: bool = False
+    capabilities: dict[str, bool] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
             object.__setattr__(self, "name", self.family)
+        if self.estimated_vram_mb == 0:
+            object.__setattr__(self, "estimated_vram_mb", self.min_vram_mb)
+        if self.estimated_ram_mb == 0:
+            object.__setattr__(self, "estimated_ram_mb", self.min_ram_mb)
 
 
 def _load_default_catalog() -> tuple[ModelSpec, ...]:
@@ -94,6 +105,13 @@ def _load_default_catalog() -> tuple[ModelSpec, ...]:
                 str(item["recommended_spec_type"]) if item.get("recommended_spec_type") is not None else None
             ),
             mtp=bool(item.get("mtp", False)),
+            estimated_vram_mb=int(item.get("estimated_vram_mb", item.get("min_vram_mb", 4096))),
+            estimated_ram_mb=int(item.get("estimated_ram_mb", item.get("min_ram_mb", 4096))),
+            max_context=int(item.get("max_context", item.get("recommended_context", payload.get("default_context", 65536)))),
+            languages=tuple(str(lang) for lang in (item.get("languages") or ())),
+            language_count=int(item.get("language_count", len(item.get("languages") or ()))),
+            multilingual=bool(item.get("multilingual", False)),
+            capabilities=dict(item["capabilities"]) if isinstance(item.get("capabilities"), dict) else None,
             notes=str(item.get("notes", "")),
         )
         for item in entries
