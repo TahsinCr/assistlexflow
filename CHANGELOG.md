@@ -25,6 +25,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - Fixed Rust HTTP/SSE `client` (`bindings/rust/assistlexflow/client.rs`): require `data: [DONE]` on SSE streams (return `Error::Network` on premature EOF instead of reporting `Ok`), decode `Transfer-Encoding: chunked` and `Content-Length` responses, and poll socket reads in `150 ms` slices so `CancelToken::cancel()` promptly interrupts stalled requests.
+- Fixed Windows MSVC `min`/`max` macro collision in `src/system.cpp` by defining `NOMINMAX` before `<windows.h>`.
 - Fixed Windows CUDA 12.6 toolkit setup, missing Linux `cuda-nvml-dev-12-6` header (`nvml.h`), and the Windows keepalive socket close race in `tests/test_relay.cpp` (`f388d60`).
 
 ## [1.0.0-beta] - 2026-12-16
