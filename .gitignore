@@ -1,4 +1,6 @@
 build/
+target/
+bindings/rust/target/
 /dist/
 /data/models/*
 !/data/models/.gitkeep

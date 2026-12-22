@@ -1,0 +1,31 @@
+[package]
+name = "assistlexflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Idiomatic Rust SDK and raw C99 FFI bindings for AssistLexFlow (local llama-server orchestration, KV-cache relay, model manager, and typed HTTP/SSE client)"
+keywords = ["llm", "llama-cpp", "kv-cache", "local-ai", "inference"]
+categories = ["api-bindings", "asynchronous"]
+links = "assistlexflow"
+build = "build.rs"
+
+[lib]
+name = "assistlexflow"
+path = "lib.rs"
+
+[features]
+default = ["client"]
+client = ["dep:serde", "dep:serde_json"]
+serde = ["dep:serde", "dep:serde_json"]
+async = ["dep:tokio"]
+
+[dependencies]
+thiserror = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
