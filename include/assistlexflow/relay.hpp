@@ -3,6 +3,7 @@
 #include "assistlexflow/types.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -27,6 +28,7 @@ public:
     [[nodiscard]] std::uint16_t port() const noexcept;
     [[nodiscard]] std::string base_url() const;
     [[nodiscard]] RelayStatsSnapshot stats() const noexcept;
+    void set_activity_callback(std::function<void()> cb);
 
 private:
     struct Impl;

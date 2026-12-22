@@ -350,9 +350,139 @@ std::vector<std::pair<std::string, std::string>> LocalServerConfig::filtered_env
 LocalServerProcess::LocalServerProcess(LocalServerConfig config) : config_(std::move(config)) {}
 
 LocalServerProcess::~LocalServerProcess() {
+    stop_watchdog();
     if (is_running()) {
         stop(3000);
     }
+}
+
+std::uint64_t LocalServerProcess::now_ms() const noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void LocalServerProcess::touch_activity() noexcept {
+    last_activity_ms_.store(now_ms(), std::memory_order_relaxed);
+}
+
+ServerState LocalServerProcess::state() noexcept {
+    const auto st = static_cast<ServerState>(state_.load(std::memory_order_acquire));
+    if ((st == ServerState::Warm || st == ServerState::Loading) && !is_running()) {
+        return ServerState::Failed;
+    }
+    return st;
+}
+
+std::string LocalServerProcess::last_error_text() const {
+    return last_error_text_;
+}
+
+std::uint64_t LocalServerProcess::estimate_model_vram_mb() const {
+    std::uint64_t bytes = 0;
+    std::error_code ec;
+    if (!config_.model.empty() && std::filesystem::is_regular_file(config_.model, ec)) {
+        bytes += std::filesystem::file_size(config_.model, ec);
+    }
+    if (config_.draft_model.has_value() && std::filesystem::is_regular_file(*config_.draft_model, ec)) {
+        bytes += std::filesystem::file_size(*config_.draft_model, ec);
+    }
+    if (config_.n_gpu_layers.has_value() && *config_.n_gpu_layers == "0") {
+        return 0;
+    }
+    const std::uint64_t mb = bytes / (1024ULL * 1024ULL);
+    return (mb * 115ULL) / 100ULL;
+}
+
+void LocalServerProcess::start_watchdog() {
+    stop_watchdog();
+    if (config_.idle_timeout_ms == 0) return;
+    watchdog_stop_.store(false, std::memory_order_release);
+    touch_activity();
+    watchdog_ = std::thread([this]() {
+        while (!watchdog_stop_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (watchdog_stop_.load(std::memory_order_acquire)) break;
+            if (config_.idle_timeout_ms == 0) continue;
+            if (state_.load(std::memory_order_acquire) != static_cast<int>(ServerState::Warm)) continue;
+            const std::uint64_t last = last_activity_ms_.load(std::memory_order_relaxed);
+            const std::uint64_t cur = now_ms();
+            if (cur >= last && (cur - last) >= config_.idle_timeout_ms) {
+                unload(5000);
+            }
+        }
+    });
+}
+
+void LocalServerProcess::stop_watchdog() {
+    watchdog_stop_.store(true, std::memory_order_release);
+    if (watchdog_.joinable() && watchdog_.get_id() != std::this_thread::get_id()) {
+        watchdog_.join();
+    }
+}
+
+void LocalServerProcess::unload(std::uint32_t graceful_timeout_ms) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (handle_ <= 0) {
+            state_.store(static_cast<int>(ServerState::IdleUnloaded), std::memory_order_release);
+            return;
+        }
+    }
+    stop(graceful_timeout_ms);
+    state_.store(static_cast<int>(ServerState::IdleUnloaded), std::memory_order_release);
+}
+
+bool LocalServerProcess::ensure_loaded(std::uint32_t timeout_ms) {
+    touch_activity();
+    if (is_running() && state_.load(std::memory_order_acquire) == static_cast<int>(ServerState::Warm)) {
+        return true;
+    }
+    if (!is_running()) {
+        start(last_log_file_);
+    }
+    return wait_ready(timeout_ms);
+}
+
+bool LocalServerProcess::switch_model(LocalServerConfig new_config, std::uint32_t timeout_ms) {
+    stop_watchdog();
+    stop(5000);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        config_ = std::move(new_config);
+    }
+    start(last_log_file_);
+    return wait_ready(timeout_ms);
+}
+
+ResourceUsage LocalServerProcess::resource_usage() {
+    ResourceUsage u;
+    u.state = state();
+    u.vram_budget_mb = config_.max_vram_mb;
+    u.active_threads = config_.threads.value_or(0);
+    u.vram_budget_is_advisory = true;
+    const std::uint64_t last = last_activity_ms_.load(std::memory_order_relaxed);
+    const std::uint64_t cur = now_ms();
+    u.idle_elapsed_ms = (last > 0 && cur >= last) ? (cur - last) : 0;
+
+    if (handle_ > 0 && is_running()) {
+        u.estimated_vram_mb = static_cast<std::uint32_t>(estimate_model_vram_mb());
+#if !defined(_WIN32) && !defined(__APPLE__)
+        const std::string status_path = "/proc/" + std::to_string(handle_) + "/status";
+        if (FILE * fp = std::fopen(status_path.c_str(), "r")) {
+            char line[256]{};
+            while (std::fgets(line, sizeof(line), fp)) {
+                unsigned long kb = 0;
+                if (std::sscanf(line, "VmRSS: %lu kB", &kb) == 1) {
+                    u.rss_mb = static_cast<std::uint32_t>(kb / 1024UL);
+                    break;
+                }
+            }
+            std::fclose(fp);
+        }
+#endif
+    }
+    return u;
 }
 
 std::string LocalServerProcess::base_url() const {
@@ -440,7 +570,10 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
 
     if (log_fd >= 0) ::close(log_fd);
     handle_ = static_cast<std::intptr_t>(pid);
+    last_log_file_ = log_file;
     exit_code_.reset();
+    state_.store(static_cast<int>(ServerState::Loading), std::memory_order_release);
+    touch_activity();
 }
 
 bool LocalServerProcess::is_running() {
@@ -483,18 +616,30 @@ int LocalServerProcess::wait_exit() {
 }
 
 void LocalServerProcess::stop(std::uint32_t graceful_timeout_ms) {
-    if (handle_ <= 0) return;
+    if (watchdog_.get_id() != std::this_thread::get_id()) {
+        stop_watchdog();
+    }
+    if (handle_ <= 0) {
+        if (state_.load(std::memory_order_acquire) != static_cast<int>(ServerState::IdleUnloaded)) {
+            state_.store(static_cast<int>(ServerState::Stopped), std::memory_order_release);
+        }
+        return;
+    }
     const pid_t pid = static_cast<pid_t>(handle_);
     ::kill(pid, SIGTERM);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(graceful_timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (!is_running()) return;
+        if (!is_running()) {
+            state_.store(static_cast<int>(ServerState::Stopped), std::memory_order_release);
+            return;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     if (is_running()) {
         ::kill(pid, SIGKILL);
         wait_exit();
     }
+    state_.store(static_cast<int>(ServerState::Stopped), std::memory_order_release);
 }
 
 #else
@@ -606,7 +751,10 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
 
     handle_ = reinterpret_cast<std::intptr_t>(pi.hProcess);
     job_handle_ = reinterpret_cast<std::intptr_t>(job);
+    last_log_file_ = log_file;
     exit_code_.reset();
+    state_.store(static_cast<int>(ServerState::Loading), std::memory_order_release);
+    touch_activity();
 }
 
 bool LocalServerProcess::is_running() {
@@ -645,10 +793,19 @@ int LocalServerProcess::wait_exit() {
 }
 
 void LocalServerProcess::stop(std::uint32_t) {
-    if (handle_ <= 0) return;
+    if (watchdog_.get_id() != std::this_thread::get_id()) {
+        stop_watchdog();
+    }
+    if (handle_ <= 0) {
+        if (state_.load(std::memory_order_acquire) != static_cast<int>(ServerState::IdleUnloaded)) {
+            state_.store(static_cast<int>(ServerState::Stopped), std::memory_order_release);
+        }
+        return;
+    }
     HANDLE proc = reinterpret_cast<HANDLE>(handle_);
     TerminateProcess(proc, 0);
     wait_exit();
+    state_.store(static_cast<int>(ServerState::Stopped), std::memory_order_release);
 }
 
 #endif
@@ -658,13 +815,19 @@ bool LocalServerProcess::wait_ready(std::uint32_t timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
         if (!is_running()) {
+            state_.store(static_cast<int>(ServerState::Failed), std::memory_order_release);
             return false;
         }
         if (client.health(1000)) {
+            state_.store(static_cast<int>(ServerState::Warm), std::memory_order_release);
+            touch_activity();
+            start_watchdog();
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
+    state_.store(static_cast<int>(ServerState::Failed), std::memory_order_release);
+    last_error_text_ = "timed out waiting for llama-server readiness";
     return false;
 }
 

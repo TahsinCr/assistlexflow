@@ -354,6 +354,17 @@ struct RelayServer::Impl {
     std::atomic<std::uint64_t> tool_outputs_deduplicated_total{0};
     std::atomic<std::uint64_t> optimization_us_total{0};
     std::atomic<std::uint64_t> streams_aborted_repetition{0};
+    std::mutex activity_mu;
+    std::function<void()> activity_cb;
+
+    void notify_activity() {
+        std::function<void()> cb;
+        {
+            std::lock_guard<std::mutex> lock(activity_mu);
+            cb = activity_cb;
+        }
+        if (cb) cb();
+    }
 
     Impl(RelayConfig cfg, ParsedLoopbackUrl up)
         : config(std::move(cfg)), upstream(std::move(up)), optimizer(config.optimization) {
@@ -508,6 +519,7 @@ struct RelayServer::Impl {
         server->Get("/props", forward_get);
 
         server->Post("/v1/chat/completions", [this](const httplib::Request & req, httplib::Response & res) {
+            notify_activity();
             forward_post(req, res);
         });
 
@@ -936,6 +948,11 @@ std::string RelayServer::base_url() const {
 
 RelayStatsSnapshot RelayServer::stats() const noexcept {
     return impl_->snapshot();
+}
+
+void RelayServer::set_activity_callback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(impl_->activity_mu);
+    impl_->activity_cb = std::move(cb);
 }
 
 }  // namespace assistlexflow

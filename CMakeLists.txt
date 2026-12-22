@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AssistLexFlow VERSION 1.0.0 LANGUAGES C CXX)
+project(AssistLexFlow VERSION 1.1.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(FetchContent)
@@ -9,6 +9,7 @@ option(ALF_BUILD_SHARED "Build assistlexflow as a shared library" OFF)
 option(ALF_BUILD_LLAMA "Fetch and build bundled llama-server" ON)
 option(ALF_BACKEND_DL "Build llama.cpp backends as dynamically loaded plugins (CPU + Vulkan/Metal + optional CUDA)" OFF)
 option(ALF_ENABLE_CLI "Build assistlexflow CLI binary" ON)
+option(ALF_ENABLE_MODEL_DOWNLOAD "Enable platform-native HTTPS model downloads in C++ model_manager" ON)
 option(ALF_ENABLE_NODE_BINDING "Build Node.js N-API native addon" OFF)
 option(ASSISTLEXFLOW_BUILD_TESTS "Build AssistLexFlow unit and integration tests" ON)
 option(ASSISTLEXFLOW_BUILD_BENCHMARKS "Build AssistLexFlow benchmark suite" ON)
@@ -154,12 +155,29 @@ else()
     set(_ALF_LIB_TYPE STATIC)
 endif()
 
+set(_ALF_CATALOG_JSON "${CMAKE_CURRENT_SOURCE_DIR}/manifests/models.catalog.json")
+set(_ALF_CATALOG_HDR "${CMAKE_CURRENT_BINARY_DIR}/generated/alf_catalog_embed.hpp")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ALF_CATALOG_JSON}")
+file(READ "${_ALF_CATALOG_JSON}" _ALF_CATALOG_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _ALF_CATALOG_BYTES "${_ALF_CATALOG_HEX}")
+string(LENGTH "${_ALF_CATALOG_HEX}" _ALF_CATALOG_HEX_LEN)
+math(EXPR _ALF_CATALOG_LEN "${_ALF_CATALOG_HEX_LEN} / 2")
+file(WRITE "${_ALF_CATALOG_HDR}"
+    "#pragma once\n"
+    "#include <cstddef>\n"
+    "static constexpr unsigned char kEmbeddedModelsCatalogBytes[] = {\n${_ALF_CATALOG_BYTES}\n};\n"
+    "static inline const char * kEmbeddedModelsCatalogJson = reinterpret_cast<const char *>(kEmbeddedModelsCatalogBytes);\n"
+    "static constexpr std::size_t kEmbeddedModelsCatalogJsonSize = ${_ALF_CATALOG_LEN}u;\n"
+)
+
 add_library(assistlexflow ${_ALF_LIB_TYPE}
     src/optimizer.cpp
     src/relay.cpp
     src/local_server.cpp
     src/client.cpp
     src/system.cpp
+    src/model_manager.cpp
     src/c_api.cpp
 )
 add_library(assistlexflow::assistlexflow ALIAS assistlexflow)
@@ -195,8 +213,19 @@ target_link_libraries(assistlexflow
         $<BUILD_INTERFACE:vendor::cpp-httplib>
         $<BUILD_INTERFACE:vendor::nlohmann>
 )
+target_compile_definitions(assistlexflow PRIVATE
+    "ALF_CATALOG_EMBED_HEADER=\"${_ALF_CATALOG_HDR}\""
+)
+if(ALF_ENABLE_MODEL_DOWNLOAD)
+    target_compile_definitions(assistlexflow PRIVATE ALF_ENABLE_MODEL_DOWNLOAD)
+endif()
 if(WIN32)
     target_link_libraries(assistlexflow PRIVATE ws2_32)
+    if(ALF_ENABLE_MODEL_DOWNLOAD)
+        target_link_libraries(assistlexflow PRIVATE winhttp)
+    endif()
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(assistlexflow PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 target_compile_definitions(assistlexflow
@@ -241,6 +270,7 @@ if(ASSISTLEXFLOW_BUILD_TESTS AND BUILD_TESTING)
         tests/test_local_server.cpp
         tests/test_system.cpp
         tests/test_c_api.cpp
+        tests/test_model_manager.cpp
     )
     target_compile_features(assistlexflow_tests PRIVATE cxx_std_20)
     set_target_properties(assistlexflow_tests PROPERTIES

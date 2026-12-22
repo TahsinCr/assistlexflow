@@ -213,19 +213,39 @@ LocalServerConfig plan_server_config(
     const std::uint32_t model_mb = static_cast<std::uint32_t>(model_bytes / (1024ULL * 1024ULL));
 
     if (!cfg.device.has_value()) {
-        if (hw.cuda_available) {
-            cfg.device = "CUDA0";
-        } else if (hw.metal_available) {
-            // Metal uses unified memory directly; omit explicit --device so llama-server defaults to Metal.
-        } else if (hw.vulkan_available) {
-            cfg.device = "Vulkan0";
-        } else {
-            cfg.device = "none";
+        const std::string dev_idx = (cfg.device_index >= 0) ? std::to_string(cfg.device_index) : "0";
+        switch (cfg.backend) {
+            case ServerBackendMode::Cpu:
+                cfg.device = "none";
+                break;
+            case ServerBackendMode::Cuda:
+                cfg.device = "CUDA" + dev_idx;
+                break;
+            case ServerBackendMode::Vulkan:
+                cfg.device = "Vulkan" + dev_idx;
+                break;
+            case ServerBackendMode::Metal:
+                // Metal uses unified memory directly; omit explicit --device.
+                break;
+            case ServerBackendMode::Gpu:
+                if (hw.cuda_available) cfg.device = "CUDA" + dev_idx;
+                else if (hw.metal_available) { /* unified Metal */ }
+                else if (hw.vulkan_available) cfg.device = "Vulkan" + dev_idx;
+                else cfg.device = "none";
+                break;
+            case ServerBackendMode::Auto:
+            default:
+                if (hw.cuda_available) cfg.device = "CUDA" + dev_idx;
+                else if (hw.metal_available) { /* unified Metal */ }
+                else if (hw.vulkan_available) cfg.device = "Vulkan" + dev_idx;
+                else cfg.device = "none";
+                break;
         }
     }
 
     const bool is_cpu =
         (cfg.device.has_value() && *cfg.device == "none") ||
+        (cfg.backend == ServerBackendMode::Cpu) ||
         (!hw.cuda_available && !hw.metal_available && !hw.vulkan_available);
 
     if (!cfg.threads.has_value()) {
@@ -234,6 +254,9 @@ LocalServerConfig plan_server_config(
         } else {
             cfg.threads = std::clamp<std::uint32_t>(hw.cpu_cores / 2, 2u, 8u);
         }
+    }
+    if (cfg.max_threads > 0 && cfg.threads.has_value() && *cfg.threads > cfg.max_threads) {
+        cfg.threads = cfg.max_threads;
     }
 
     if (is_cpu) {
@@ -247,7 +270,12 @@ LocalServerConfig plan_server_config(
         cfg.flash_attn = "on";
     }
 
-    const std::uint32_t effective_vram_mb = (hw.vram_free_mb > 0) ? hw.vram_free_mb : hw.vram_total_mb;
+    std::uint32_t effective_vram_mb = (hw.vram_free_mb > 0) ? hw.vram_free_mb : hw.vram_total_mb;
+    if (cfg.max_vram_mb > 0) {
+        effective_vram_mb = (effective_vram_mb > 0)
+            ? std::min(effective_vram_mb, cfg.max_vram_mb)
+            : cfg.max_vram_mb;
+    }
     const std::uint32_t kv_margin_mb = std::max<std::uint32_t>(2048u, (cfg.context / 8192u) * 1024u);
     if (effective_vram_mb > 0 && model_mb > 0 && (model_mb + kv_margin_mb >= effective_vram_mb)) {
         if (!cfg.cache_type_k.has_value()) cfg.cache_type_k = "q8_0";

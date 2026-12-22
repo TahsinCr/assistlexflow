@@ -1,9 +1,12 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -13,6 +16,33 @@ enum class ReasoningMode {
     Auto,
     On,
     Off,
+};
+
+enum class ServerBackendMode {
+    Auto = 0,
+    Cpu = 1,
+    Gpu = 2,
+    Vulkan = 3,
+    Metal = 4,
+    Cuda = 5,
+};
+
+enum class ServerState {
+    Stopped = 0,
+    Loading = 1,
+    Warm = 2,
+    IdleUnloaded = 3,
+    Failed = 4,
+};
+
+struct ResourceUsage {
+    ServerState state = ServerState::Stopped;
+    std::uint32_t rss_mb = 0;
+    std::uint32_t estimated_vram_mb = 0;
+    std::uint32_t vram_budget_mb = 0;
+    std::uint32_t active_threads = 0;
+    bool vram_budget_is_advisory = true;
+    std::uint64_t idle_elapsed_ms = 0;
 };
 
 struct LocalServerConfig {
@@ -45,6 +75,11 @@ struct LocalServerConfig {
     bool no_mmap = false;
     bool mlock = false;
     bool no_kv_offload = false;
+    std::uint32_t max_vram_mb = 0;     // 0 => auto; advisory/best-effort VRAM budget
+    std::uint32_t max_threads = 0;     // 0 => auto; upper bound on CPU threads
+    std::int32_t device_index = -1;    // < 0 => auto
+    ServerBackendMode backend = ServerBackendMode::Auto;
+    std::uint32_t idle_timeout_ms = 0; // 0 => disabled; keep-warm / auto-unload timeout
     std::vector<std::string> extra_args;
 
     [[nodiscard]] std::filesystem::path resolve_server_binary() const;
@@ -65,17 +100,36 @@ public:
     bool wait_ready(std::uint32_t timeout_ms = 300000);
     int wait_exit();
     void stop(std::uint32_t graceful_timeout_ms = 10000);
+    void unload(std::uint32_t graceful_timeout_ms = 10000);
+    bool ensure_loaded(std::uint32_t timeout_ms = 300000);
+    bool switch_model(LocalServerConfig new_config, std::uint32_t timeout_ms = 300000);
+    void touch_activity() noexcept;
 
     [[nodiscard]] bool is_running();
+    [[nodiscard]] ServerState state() noexcept;
+    [[nodiscard]] ResourceUsage resource_usage();
     [[nodiscard]] std::uint16_t port() const noexcept { return config_.port; }
     [[nodiscard]] std::intptr_t native_pid() const noexcept { return handle_; }
     [[nodiscard]] std::string base_url() const;
+    [[nodiscard]] std::string last_error_text() const;
 
 private:
+    void start_watchdog();
+    void stop_watchdog();
+    std::uint64_t now_ms() const noexcept;
+    std::uint64_t estimate_model_vram_mb() const;
+
     LocalServerConfig config_;
+    std::optional<std::filesystem::path> last_log_file_;
+    std::mutex mu_;
     std::intptr_t handle_ = -1;
     std::intptr_t job_handle_ = 0;
     std::optional<int> exit_code_;
+    std::atomic<int> state_{static_cast<int>(ServerState::Stopped)};
+    std::atomic<std::uint64_t> last_activity_ms_{0};
+    std::atomic<bool> watchdog_stop_{false};
+    std::thread watchdog_;
+    std::string last_error_text_;
 };
 
 }  // namespace assistlexflow

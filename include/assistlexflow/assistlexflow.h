@@ -22,9 +22,9 @@ extern "C" {
 #  define ALF_API
 #endif
 
-#define ALF_VERSION_STRING "1.0.0-beta"
+#define ALF_VERSION_STRING "1.1.0-beta"
 #define ALF_ABI_VERSION_MAJOR 1
-#define ALF_ABI_VERSION_MINOR 0
+#define ALF_ABI_VERSION_MINOR 1
 #define ALF_ABI_VERSION_PATCH 0
 #define ALF_ABI_VERSION \
     (((uint32_t)ALF_ABI_VERSION_MAJOR << 16) | \
@@ -34,13 +34,24 @@ extern "C" {
 typedef struct alf_optimizer alf_optimizer_t;
 typedef struct alf_relay alf_relay_t;
 typedef struct alf_server alf_server_t;
+typedef struct alf_cancel_token alf_cancel_token_t;
 
 typedef enum alf_status_t {
     ALF_OK = 0,
     ALF_ERR_INVALID_ARG = 1,
     ALF_ERR_IO = 2,
     ALF_ERR_JSON = 3,
-    ALF_ERR_RUNTIME = 4
+    ALF_ERR_RUNTIME = 4,
+    /* Added in ABI 1.1.0 (numeric values 0..4 preserved) */
+    ALF_ERR_OOM = 5,
+    ALF_ERR_MODEL_LOAD = 6,
+    ALF_ERR_CONTEXT_OVERFLOW = 7,
+    ALF_ERR_CANCELLED = 8,
+    ALF_ERR_TIMEOUT = 9,
+    ALF_ERR_NOT_FOUND = 10,
+    ALF_ERR_NETWORK = 11,
+    ALF_ERR_CHECKSUM = 12,
+    ALF_ERR_UNSUPPORTED = 13
 } alf_status_t;
 
 typedef enum alf_device_type_t {
@@ -48,6 +59,23 @@ typedef enum alf_device_type_t {
     ALF_DEVICE_IGPU = 1,
     ALF_DEVICE_GPU = 2
 } alf_device_type_t;
+
+typedef enum alf_backend_mode_t {
+    ALF_BACKEND_AUTO = 0,
+    ALF_BACKEND_CPU = 1,
+    ALF_BACKEND_GPU = 2,
+    ALF_BACKEND_VULKAN = 3,
+    ALF_BACKEND_METAL = 4,
+    ALF_BACKEND_CUDA = 5
+} alf_backend_mode_t;
+
+typedef enum alf_server_state_t {
+    ALF_SERVER_STOPPED = 0,
+    ALF_SERVER_LOADING = 1,
+    ALF_SERVER_WARM = 2,
+    ALF_SERVER_IDLE_UNLOADED = 3,
+    ALF_SERVER_FAILED = 4
+} alf_server_state_t;
 
 typedef struct alf_hardware_profile_t {
     uint32_t struct_size;
@@ -154,12 +182,37 @@ typedef struct alf_server_config_t {
     int mlock;
     int no_kv_offload;
     int32_t oom_score_adj;     /* < -1000 => disabled; default 900 */
+    /* Added in ABI 1.1.0 (guarded by struct_size; existing offsets unchanged) */
+    uint32_t max_vram_mb;      /* 0 => auto; advisory/best-effort VRAM budget */
+    uint32_t max_threads;      /* 0 => auto; upper bound on CPU threads */
+    int32_t device_index;      /* < 0 => auto */
+    int32_t backend;           /* alf_backend_mode_t (0 => AUTO) */
+    uint32_t idle_timeout_ms;  /* 0 => disabled; keep-warm / auto-unload timeout */
 } alf_server_config_t;
+
+typedef struct alf_resource_usage_t {
+    uint32_t struct_size;
+    alf_server_state_t state;
+    uint32_t rss_mb;
+    uint32_t estimated_vram_mb;
+    uint32_t vram_budget_mb;
+    uint32_t active_threads;
+    int vram_budget_is_advisory; /* always 1: hard VRAM cap is not driver-enforced */
+    uint64_t idle_elapsed_ms;
+} alf_resource_usage_t;
+
+/* Return 0 to continue downloading, non-zero to cancel. */
+typedef int (*alf_download_progress_cb_t)(
+    uint64_t downloaded_bytes,
+    uint64_t total_bytes,
+    void * user_data
+);
 
 ALF_API const char * alf_version(void);
 ALF_API uint32_t alf_abi_version(void);
 ALF_API const char * alf_status_string(alf_status_t status);
 ALF_API const char * alf_last_error(void);
+ALF_API alf_status_t alf_last_error_code(void);
 
 ALF_API alf_status_t alf_get_hardware_profile(alf_hardware_profile_t * out_profile);
 
@@ -200,6 +253,8 @@ ALF_API void alf_relay_stop(alf_relay_t * relay);
 ALF_API void alf_relay_free(alf_relay_t * relay);
 ALF_API uint16_t alf_relay_port(const alf_relay_t * relay);
 ALF_API alf_status_t alf_relay_get_stats(const alf_relay_t * relay, alf_relay_stats_t * out_stats);
+/* Optionally attach a managed server so every relay request resets its idle timer. */
+ALF_API void alf_relay_attach_server(alf_relay_t * relay, alf_server_t * server);
 
 ALF_API alf_status_t alf_server_create(const alf_server_config_t * config, alf_server_t ** out_server);
 ALF_API alf_status_t alf_server_start(alf_server_t * server, const char * log_file);
@@ -209,6 +264,59 @@ ALF_API void alf_server_free(alf_server_t * server);
 ALF_API int alf_server_is_running(alf_server_t * server);
 ALF_API uint16_t alf_server_port(const alf_server_t * server);
 ALF_API alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap);
+
+/* Added in ABI 1.1.0: lifecycle, keep-warm / idle-unload, model switching, and resource telemetry */
+ALF_API alf_server_state_t alf_server_state(alf_server_t * server);
+ALF_API alf_status_t alf_server_switch_model(
+    alf_server_t * server,
+    const alf_server_config_t * new_config,
+    uint32_t timeout_ms
+);
+ALF_API alf_status_t alf_server_unload(alf_server_t * server, uint32_t graceful_timeout_ms);
+ALF_API alf_status_t alf_server_ensure_loaded(alf_server_t * server, uint32_t timeout_ms);
+ALF_API void alf_server_touch_activity(alf_server_t * server);
+ALF_API alf_status_t alf_server_get_resource_usage(
+    alf_server_t * server,
+    alf_resource_usage_t * out_usage
+);
+
+/* Added in ABI 1.1.0: cancel token & unified model catalog / download / cache management */
+ALF_API alf_cancel_token_t * alf_cancel_token_create(void);
+ALF_API void alf_cancel_token_cancel(alf_cancel_token_t * token);
+ALF_API int alf_cancel_token_is_cancelled(const alf_cancel_token_t * token);
+ALF_API void alf_cancel_token_free(alf_cancel_token_t * token);
+
+ALF_API alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len);
+ALF_API alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap);
+ALF_API alf_status_t alf_model_resolve_cached(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir, /* NULL => default cache dir */
+    char * out_path,
+    size_t out_cap
+);
+ALF_API alf_status_t alf_model_download(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir, /* NULL => default cache dir */
+    alf_cancel_token_t * cancel_token,
+    alf_download_progress_cb_t on_progress,
+    void * user_data,
+    char * out_path,
+    size_t out_cap
+);
+ALF_API alf_status_t alf_model_delete(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir /* NULL => default cache dir */
+);
+ALF_API alf_status_t alf_model_verify_sha256(
+    const char * file_path,
+    const char * expected_sha256_hex
+);
 
 #ifdef __cplusplus
 }

@@ -1,10 +1,13 @@
 #include "assistlexflow/assistlexflow.h"
 
 #include "assistlexflow/local_server.hpp"
+#include "assistlexflow/model_manager.hpp"
 #include "assistlexflow/optimizer.hpp"
 #include "assistlexflow/relay.hpp"
 #include "assistlexflow/system.hpp"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,12 +28,54 @@ struct alf_server {
     assistlexflow::LocalServerProcess impl;
 };
 
+struct alf_cancel_token {
+    std::atomic<bool> cancelled{false};
+};
+
 namespace {
 
 thread_local std::string g_last_error;
+thread_local alf_status_t g_last_error_code = ALF_OK;
 
-void set_error(const char * msg) {
+void set_error(const char * msg, alf_status_t code = ALF_ERR_RUNTIME) {
     g_last_error = msg ? msg : "";
+    g_last_error_code = code;
+}
+
+alf_status_t map_mm_error(assistlexflow::ModelManagerError err) {
+    switch (err) {
+        case assistlexflow::ModelManagerError::Ok: return ALF_OK;
+        case assistlexflow::ModelManagerError::InvalidArg: return ALF_ERR_INVALID_ARG;
+        case assistlexflow::ModelManagerError::Io: return ALF_ERR_IO;
+        case assistlexflow::ModelManagerError::Json: return ALF_ERR_JSON;
+        case assistlexflow::ModelManagerError::NotFound: return ALF_ERR_NOT_FOUND;
+        case assistlexflow::ModelManagerError::Network: return ALF_ERR_NETWORK;
+        case assistlexflow::ModelManagerError::Checksum: return ALF_ERR_CHECKSUM;
+        case assistlexflow::ModelManagerError::Cancelled: return ALF_ERR_CANCELLED;
+        case assistlexflow::ModelManagerError::Unsupported: return ALF_ERR_UNSUPPORTED;
+    }
+    return ALF_ERR_RUNTIME;
+}
+
+alf_status_t classify_runtime_error(const std::string & msg) {
+    if (msg.find("out of memory") != std::string::npos ||
+        msg.find("Out of memory") != std::string::npos ||
+        msg.find("OOM") != std::string::npos ||
+        msg.find("failed to allocate") != std::string::npos) {
+        return ALF_ERR_OOM;
+    }
+    if (msg.find("context") != std::string::npos &&
+        (msg.find("exceed") != std::string::npos || msg.find("overflow") != std::string::npos)) {
+        return ALF_ERR_CONTEXT_OVERFLOW;
+    }
+    if (msg.find("failed to load model") != std::string::npos ||
+        msg.find("model load") != std::string::npos) {
+        return ALF_ERR_MODEL_LOAD;
+    }
+    if (msg.find("timed out") != std::string::npos || msg.find("timeout") != std::string::npos) {
+        return ALF_ERR_TIMEOUT;
+    }
+    return ALF_ERR_RUNTIME;
 }
 
 void copy_cstr(char * dst, size_t cap, const std::string & src) {
@@ -127,7 +172,30 @@ assistlexflow::LocalServerConfig to_cpp_server(const alf_server_config_t & c) {
     } else {
         out.oom_score_adj = c.oom_score_adj;
     }
+    out.max_vram_mb = c.max_vram_mb;
+    out.max_threads = c.max_threads;
+    out.device_index = c.device_index;
+    switch (c.backend) {
+        case ALF_BACKEND_CPU: out.backend = assistlexflow::ServerBackendMode::Cpu; break;
+        case ALF_BACKEND_GPU: out.backend = assistlexflow::ServerBackendMode::Gpu; break;
+        case ALF_BACKEND_VULKAN: out.backend = assistlexflow::ServerBackendMode::Vulkan; break;
+        case ALF_BACKEND_METAL: out.backend = assistlexflow::ServerBackendMode::Metal; break;
+        case ALF_BACKEND_CUDA: out.backend = assistlexflow::ServerBackendMode::Cuda; break;
+        default: out.backend = assistlexflow::ServerBackendMode::Auto; break;
+    }
+    out.idle_timeout_ms = c.idle_timeout_ms;
     return out;
+}
+
+alf_server_config_t read_compat_server_config(const alf_server_config_t * config) {
+    alf_server_config_t normalized = alf_server_config_default();
+    if (!config) return normalized;
+    const size_t copy_n = (config->struct_size < sizeof(alf_server_config_t))
+        ? config->struct_size
+        : sizeof(alf_server_config_t);
+    std::memcpy(&normalized, config, copy_n);
+    normalized.struct_size = sizeof(alf_server_config_t);
+    return normalized;
 }
 
 }  // namespace
@@ -153,12 +221,25 @@ const char * alf_status_string(alf_status_t status) {
         case ALF_ERR_IO: return "io error";
         case ALF_ERR_JSON: return "json error";
         case ALF_ERR_RUNTIME: return "runtime error";
+        case ALF_ERR_OOM: return "out of memory";
+        case ALF_ERR_MODEL_LOAD: return "model load failed";
+        case ALF_ERR_CONTEXT_OVERFLOW: return "context overflow";
+        case ALF_ERR_CANCELLED: return "cancelled";
+        case ALF_ERR_TIMEOUT: return "timeout";
+        case ALF_ERR_NOT_FOUND: return "not found";
+        case ALF_ERR_NETWORK: return "network error";
+        case ALF_ERR_CHECKSUM: return "checksum mismatch";
+        case ALF_ERR_UNSUPPORTED: return "unsupported feature";
     }
     return "unknown";
 }
 
 const char * alf_last_error(void) {
     return g_last_error.c_str();
+}
+
+alf_status_t alf_last_error_code(void) {
+    return g_last_error_code;
 }
 
 alf_status_t alf_get_hardware_profile(alf_hardware_profile_t * out_profile) {
@@ -259,6 +340,11 @@ alf_server_config_t alf_server_config_default(void) {
     cfg.mlock = 0;
     cfg.no_kv_offload = 0;
     cfg.oom_score_adj = 900;
+    cfg.max_vram_mb = 0;
+    cfg.max_threads = 0;
+    cfg.device_index = -1;
+    cfg.backend = ALF_BACKEND_AUTO;
+    cfg.idle_timeout_ms = 0;
     return cfg;
 }
 
@@ -446,23 +532,27 @@ alf_status_t alf_relay_get_stats(const alf_relay_t * relay, alf_relay_stats_t * 
 
 alf_status_t alf_server_create(const alf_server_config_t * config, alf_server_t ** out_server) {
     if (!config || !out_server) {
-        set_error("config and out_server must not be null");
+        set_error("config and out_server must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     *out_server = nullptr;
-    if (config->struct_size != sizeof(alf_server_config_t)) {
-        set_error("invalid alf_server_config_t struct_size");
+    constexpr size_t kMinServerConfigSize = offsetof(alf_server_config_t, max_vram_mb);
+    if (config->struct_size < kMinServerConfigSize || config->struct_size > sizeof(alf_server_config_t)) {
+        set_error("invalid alf_server_config_t struct_size", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        *out_server = new alf_server{assistlexflow::LocalServerProcess(to_cpp_server(*config))};
+        const alf_server_config_t compat = read_compat_server_config(config);
+        *out_server = new alf_server{assistlexflow::LocalServerProcess(to_cpp_server(compat))};
         return ALF_OK;
     } catch (const std::invalid_argument & ex) {
-        set_error(ex.what());
+        set_error(ex.what(), ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+        const std::string msg = ex.what();
+        const alf_status_t code = classify_runtime_error(msg);
+        set_error(msg.c_str(), code);
+        return code;
     }
 }
 
@@ -517,6 +607,285 @@ alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, si
         return ALF_ERR_INVALID_ARG;
     }
     copy_cstr(out_buf, out_cap, url);
+    return ALF_OK;
+}
+
+void alf_relay_attach_server(alf_relay_t * relay, alf_server_t * server) {
+    if (!relay) return;
+    if (!server) {
+        relay->impl.set_activity_callback({});
+        return;
+    }
+    relay->impl.set_activity_callback([server]() {
+        server->impl.touch_activity();
+    });
+}
+
+alf_server_state_t alf_server_state(alf_server_t * server) {
+    if (!server) return ALF_SERVER_STOPPED;
+    return static_cast<alf_server_state_t>(server->impl.state());
+}
+
+alf_status_t alf_server_switch_model(
+    alf_server_t * server,
+    const alf_server_config_t * new_config,
+    uint32_t timeout_ms
+) {
+    if (!server || !new_config) {
+        set_error("server and new_config must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    constexpr size_t kMinServerConfigSize = offsetof(alf_server_config_t, max_vram_mb);
+    if (new_config->struct_size < kMinServerConfigSize || new_config->struct_size > sizeof(alf_server_config_t)) {
+        set_error("invalid alf_server_config_t struct_size", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    try {
+        const alf_server_config_t compat = read_compat_server_config(new_config);
+        const bool ok = server->impl.switch_model(to_cpp_server(compat), timeout_ms);
+        if (!ok) {
+            const std::string err = server->impl.last_error_text();
+            const alf_status_t code = err.empty() ? ALF_ERR_MODEL_LOAD : classify_runtime_error(err);
+            set_error(err.empty() ? "failed to switch model" : err.c_str(), code);
+            return code;
+        }
+        return ALF_OK;
+    } catch (const std::invalid_argument & ex) {
+        set_error(ex.what(), ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    } catch (const std::exception & ex) {
+        const std::string msg = ex.what();
+        const alf_status_t code = classify_runtime_error(msg);
+        set_error(msg.c_str(), code);
+        return code;
+    }
+}
+
+alf_status_t alf_server_unload(alf_server_t * server, uint32_t graceful_timeout_ms) {
+    if (!server) {
+        set_error("server must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    server->impl.unload(graceful_timeout_ms);
+    return ALF_OK;
+}
+
+alf_status_t alf_server_ensure_loaded(alf_server_t * server, uint32_t timeout_ms) {
+    if (!server) {
+        set_error("server must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    try {
+        if (!server->impl.ensure_loaded(timeout_ms)) {
+            const std::string err = server->impl.last_error_text();
+            const alf_status_t code = err.empty() ? ALF_ERR_MODEL_LOAD : classify_runtime_error(err);
+            set_error(err.empty() ? "failed to load server model" : err.c_str(), code);
+            return code;
+        }
+        return ALF_OK;
+    } catch (const std::exception & ex) {
+        const std::string msg = ex.what();
+        const alf_status_t code = classify_runtime_error(msg);
+        set_error(msg.c_str(), code);
+        return code;
+    }
+}
+
+void alf_server_touch_activity(alf_server_t * server) {
+    if (server) server->impl.touch_activity();
+}
+
+alf_status_t alf_server_get_resource_usage(
+    alf_server_t * server,
+    alf_resource_usage_t * out_usage
+) {
+    if (!server || !out_usage) {
+        set_error("server and out_usage must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const auto u = server->impl.resource_usage();
+    std::memset(out_usage, 0, sizeof(*out_usage));
+    out_usage->struct_size = sizeof(alf_resource_usage_t);
+    out_usage->state = static_cast<alf_server_state_t>(u.state);
+    out_usage->rss_mb = u.rss_mb;
+    out_usage->estimated_vram_mb = u.estimated_vram_mb;
+    out_usage->vram_budget_mb = u.vram_budget_mb;
+    out_usage->active_threads = u.active_threads;
+    out_usage->vram_budget_is_advisory = u.vram_budget_is_advisory ? 1 : 0;
+    out_usage->idle_elapsed_ms = u.idle_elapsed_ms;
+    return ALF_OK;
+}
+
+alf_cancel_token_t * alf_cancel_token_create(void) {
+    return new (std::nothrow) alf_cancel_token{};
+}
+
+void alf_cancel_token_cancel(alf_cancel_token_t * token) {
+    if (token) token->cancelled.store(true, std::memory_order_release);
+}
+
+int alf_cancel_token_is_cancelled(const alf_cancel_token_t * token) {
+    return (token && token->cancelled.load(std::memory_order_acquire)) ? 1 : 0;
+}
+
+void alf_cancel_token_free(alf_cancel_token_t * token) {
+    delete token;
+}
+
+alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len) {
+    if (!out_json) {
+        set_error("out_json must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    *out_json = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        const std::string json = assistlexflow::load_catalog_json();
+        char * buf = static_cast<char *>(std::malloc(json.size() + 1));
+        if (!buf) {
+            set_error("out of memory", ALF_ERR_OOM);
+            return ALF_ERR_OOM;
+        }
+        std::memcpy(buf, json.data(), json.size());
+        buf[json.size()] = '\0';
+        *out_json = buf;
+        if (out_len) *out_len = json.size();
+        return ALF_OK;
+    } catch (const std::exception & ex) {
+        set_error(ex.what(), ALF_ERR_IO);
+        return ALF_ERR_IO;
+    }
+}
+
+alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const std::string dir = assistlexflow::default_model_cache_dir().string();
+    if (dir.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_buf, out_cap, dir);
+    return ALF_OK;
+}
+
+alf_status_t alf_model_resolve_cached(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir,
+    char * out_path,
+    size_t out_cap
+) {
+    if (!name_or_family || !out_path || out_cap == 0) {
+        set_error("name_or_family and valid output buffer are required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const auto res = assistlexflow::resolve_cached_model(
+        kind ? kind : "",
+        name_or_family,
+        quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{}
+    );
+    if (!res.ok()) {
+        const alf_status_t code = map_mm_error(res.error);
+        set_error(res.message.c_str(), code);
+        return code;
+    }
+    const std::string p = res.path.string();
+    if (p.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_path, out_cap, p);
+    return ALF_OK;
+}
+
+alf_status_t alf_model_download(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir,
+    alf_cancel_token_t * cancel_token,
+    alf_download_progress_cb_t on_progress,
+    void * user_data,
+    char * out_path,
+    size_t out_cap
+) {
+    if (!name_or_family || !out_path || out_cap == 0) {
+        set_error("name_or_family and valid output buffer are required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    assistlexflow::DownloadProgressFn prog;
+    if (on_progress) {
+        prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
+            return on_progress(dl, total, user_data) == 0;
+        };
+    }
+    const auto res = assistlexflow::download_model(
+        kind ? kind : "",
+        name_or_family,
+        quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+        cancel_token ? &cancel_token->cancelled : nullptr,
+        prog
+    );
+    if (!res.ok()) {
+        const alf_status_t code = map_mm_error(res.error);
+        set_error(res.message.c_str(), code);
+        return code;
+    }
+    const std::string p = res.path.string();
+    if (p.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_path, out_cap, p);
+    return ALF_OK;
+}
+
+alf_status_t alf_model_delete(
+    const char * kind,
+    const char * name_or_family,
+    const char * quant,
+    const char * cache_dir
+) {
+    if (!name_or_family) {
+        set_error("name_or_family must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const auto res = assistlexflow::delete_cached_model(
+        kind ? kind : "",
+        name_or_family,
+        quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{}
+    );
+    if (!res.ok()) {
+        const alf_status_t code = map_mm_error(res.error);
+        set_error(res.message.c_str(), code);
+        return code;
+    }
+    return ALF_OK;
+}
+
+alf_status_t alf_model_verify_sha256(
+    const char * file_path,
+    const char * expected_sha256_hex
+) {
+    if (!file_path || !expected_sha256_hex) {
+        set_error("file_path and expected_sha256_hex must not be null", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    if (!std::filesystem::is_regular_file(file_path)) {
+        set_error("file not found", ALF_ERR_NOT_FOUND);
+        return ALF_ERR_NOT_FOUND;
+    }
+    if (!assistlexflow::verify_file_sha256(file_path, expected_sha256_hex)) {
+        set_error("SHA-256 verification failed", ALF_ERR_CHECKSUM);
+        return ALF_ERR_CHECKSUM;
+    }
     return ALF_OK;
 }
 
