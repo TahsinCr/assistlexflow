@@ -275,3 +275,23 @@ jobs:
       - run: pyright --pythonversion 3.10 bindings/python/tests/typecheck_api.py
       - run: pyright --verifytypes assistlexflow --ignoreexternal
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
+
+  rust-sdk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Configure and build standalone SDK
+        run: |
+          cmake --preset sdk
+          cmake --build build/sdk --parallel
+      - name: Test and lint Rust SDK
+        env:
+          ASSISTLEXFLOW_LIB_DIR: ${{ github.workspace }}/build/sdk/lib
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/sdk/lib
+        run: |
+          cargo test --workspace --all-features
+          cargo test --workspace --no-default-features
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
