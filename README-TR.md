@@ -28,19 +28,19 @@ Agent Uygulaması  ──▶  AssistLexFlow (C++20 / C99 ABI)  ──▶  llama-
 | Otomatik ölçekleme ve izolasyon | Çapraz platform donanım taraması (`hardware_profile()`), `ModelRegistry` önerisi, `plan_server_config()` (`--auto`), açık override koruması ve Linux OOM alt süreç izolasyonu (`setsid()`, `oom_score_adj = 900`). |
 | Çoklu dil SDK ve CLI | C99 ABI (`alf_*`), C++20 başlığı (`assistlexflow.hpp`), tipli Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK (`.d.mts`) ve `assistlexflow` CLI. |
 
-## AssistLexFlow 1.0.0-beta Kurulumu
+## AssistLexFlow 1.1.0-beta Kurulumu
 
 Python ve Node.js paketleri sıfır-ayar çalışacak şekilde kurulur — platform wheel'leri ve `@tahsincr/assistlexflow-*` paketleri `libassistlexflow`, `assistlexflow_node.node`, `assistlexflow` CLI, `llama-server` ve dinamik CPU + Vulkan (macOS'ta Metal) backend'lerini birlikte getirir:
 
 ```sh
 # Python (Linux/Windows'ta CPU + Vulkan, macOS'ta CPU + Metal)
-python -m pip install assistlexflow==1.0.0b0
+python -m pip install assistlexflow==1.1.0b0
 
 # Opsiyonel NVIDIA CUDA eklentisi ile (CPU + Vulkan yanında CUDA backend'i ekler)
-python -m pip install "assistlexflow[cuda]==1.0.0b0"
+python -m pip install "assistlexflow[cuda]==1.1.0b0"
 
 # Node.js 18+ (uygun @tahsincr/assistlexflow-* platform paketini otomatik kurar)
-npm install assistlexflow@1.0.0-beta
+npm install assistlexflow@1.1.0-beta
 ```
 
 [GitHub Releases][version-url] arşivinden elle kurulum veya kaynak derlemesinde sistem yolunda değilse aşağıdaki ortam değişkenlerini tanımlayın:
@@ -136,15 +136,15 @@ AssistLexFlow **GPL-3.0-only** lisansı altındadır ([LICENSE](LICENSE), [COPYR
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistlexflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistlexflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-url]: https://github.com/TahsinCr/assistlexflow/releases/tag/v1.0.0-beta
+[version-url]: https://github.com/TahsinCr/assistlexflow/releases/tag/v1.1.0-beta
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
 [pypi-shield]: https://img.shields.io/pypi/v/assistlexflow?style=for-the-badge&label=PyPI&logo=pypi&logoColor=white&color=3775A9
-[pypi-url]: https://pypi.org/project/assistlexflow/1.0.0b0/
+[pypi-url]: https://pypi.org/project/assistlexflow/1.1.0b0/
 [npm-shield]: https://img.shields.io/npm/v/assistlexflow?style=for-the-badge&label=npm&logo=npm&logoColor=white&color=CB3837
-[npm-url]: https://www.npmjs.com/package/assistlexflow/v/1.0.0-beta
+[npm-url]: https://www.npmjs.com/package/assistlexflow/v/1.1.0-beta
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge

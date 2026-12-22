@@ -15,17 +15,17 @@ import {
 } from '../src/index.mjs';
 
 test('runtime version and hardware profile', () => {
-  assert.equal(version(), '1.0.0-beta');
-  assert.equal(abiVersion(), 0x010000);
+  assert.equal(version(), '1.1.0-beta');
+  assert.equal(abiVersion(), 0x010100);
   const hw = hardwareProfile();
   assert.ok(hw.cpuCores >= 1);
   assert.ok(hw.ramTotalMb > 0);
   assert.ok(['cuda', 'metal', 'vulkan', 'cpu'].includes(hw.bestBackend));
 
   const caps = capabilities();
-  assert.equal(caps.version, '1.0.0-beta');
-  assert.equal(caps.abiVersion, '1.0.0');
-  assert.equal(caps.abiVersionCode, 0x010000);
+  assert.equal(caps.version, '1.1.0-beta');
+  assert.equal(caps.abiVersion, '1.1.0');
+  assert.equal(caps.abiVersionCode, 0x010100);
 
   assert.ok(DEFAULT_CATALOG.length >= 100);
   const reg = new ModelRegistry();

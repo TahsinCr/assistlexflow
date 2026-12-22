@@ -22,7 +22,7 @@ from ctypes import (
 from ctypes.util import find_library
 from pathlib import Path
 
-EXPECTED_ABI_VERSION = (1 << 16) | (0 << 8) | 0
+EXPECTED_ABI_VERSION = (1 << 16) | (1 << 8) | 0
 _DLL_DIR_HANDLES: list[object] = []
 
 
@@ -267,6 +267,11 @@ class AlfServerConfig(Structure):
         ("mlock", c_int),
         ("no_kv_offload", c_int),
         ("oom_score_adj", c_int32),
+        ("max_vram_mb", c_uint32),
+        ("max_threads", c_uint32),
+        ("device_index", c_int32),
+        ("backend", c_int32),
+        ("idle_timeout_ms", c_uint32),
     ]
 
 

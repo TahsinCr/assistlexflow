@@ -18,7 +18,7 @@ from .types import (
     ServerConfig,
 )
 
-__version__ = "1.0.0b0"
+__version__ = "1.1.0b0"
 
 
 def recommend_model(

@@ -10,7 +10,7 @@ AssistLexFlow exposes four aligned interfaces sharing the same naming, hardware 
 
 | Layer | Function / Method | Notes |
 | --- | --- | --- |
-| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.0.0-beta` / `0x010000` ABI |
+| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.1.0-beta` / `0x010100` ABI |
 | C++20 | `assistlexflow::version()`, `assistlexflow::abi_version()`, `probe_hardware()` | `HardwareProfile` struct |
 | Python | `version()`, `abi_version()`, `capabilities()`, `hardware_profile()` | Returns `Capabilities` & `HardwareProfile` |
 | Node.js | `version()`, `abiVersion()`, `capabilities()`, `hardwareProfile()` | CamelCase fields (`bestBackend`, `vramFreeMb`, `cudaPluginAvailable`, etc.) |

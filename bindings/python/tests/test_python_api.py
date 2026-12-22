@@ -51,18 +51,18 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
 
 class PythonSdkTest(unittest.TestCase):
     def test_runtime_and_hardware_profile(self) -> None:
-        self.assertEqual(alf.__version__, "1.0.0b0")
-        self.assertEqual(alf.version(), "1.0.0-beta")
-        self.assertEqual(alf.abi_version(), 0x010000)
+        self.assertEqual(alf.__version__, "1.1.0b0")
+        self.assertEqual(alf.version(), "1.1.0-beta")
+        self.assertEqual(alf.abi_version(), 0x010100)
         hw = alf.hardware_profile()
         self.assertGreaterEqual(hw.cpu_cores, 1)
         self.assertGreater(hw.ram_total_mb, 0)
         self.assertIn(hw.best_backend, ("cuda", "metal", "vulkan", "cpu"))
 
         caps = alf.capabilities()
-        self.assertEqual(caps.version, "1.0.0-beta")
-        self.assertEqual(caps.abi_version, "1.0.0")
-        self.assertEqual(caps.abi_version_code, 0x010000)
+        self.assertEqual(caps.version, "1.1.0-beta")
+        self.assertEqual(caps.abi_version, "1.1.0")
+        self.assertEqual(caps.abi_version_code, 0x010100)
 
     def test_model_registry_and_recommendation(self) -> None:
         self.assertGreaterEqual(len(alf.DEFAULT_CATALOG), 100)
