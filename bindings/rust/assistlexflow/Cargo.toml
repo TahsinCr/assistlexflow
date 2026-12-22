@@ -1,10 +1,12 @@
 [package]
 name = "assistlexflow"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+version = "1.1.0-beta"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/TahsinCr/assistlexflow"
+homepage = "https://github.com/TahsinCr/assistlexflow"
+documentation = "https://docs.rs/assistlexflow"
+rust-version = "1.75"
 description = "Idiomatic Rust SDK and raw C99 FFI bindings for AssistLexFlow (local llama-server orchestration, KV-cache relay, model manager, and typed HTTP/SSE client)"
 keywords = ["llm", "llama-cpp", "kv-cache", "local-ai", "inference"]
 categories = ["api-bindings", "asynchronous"]

@@ -12,6 +12,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added general-purpose idiomatic Rust SDK workspace with root `Cargo.toml` / `Cargo.lock` and single flat crate `bindings/rust/assistlexflow/` (including `sys.rs` FFI bindings, ABI layout tests, `ModelManager`, `LocalServer`, `RequestOptimizer`, `RelayServer`, optional `async`/`serde` features, and typed HTTP/SSE `client` with `ChatSession`, sampling options, reasoning control, timeout, cancel token, and `GenerationTelemetry`).
 - Added backward-compatible v2 catalog metadata fields (`estimated_vram_mb`, `estimated_ram_mb`, `max_context`, `languages`, `language_count`, `multilingual`, `capabilities`) to Python `ModelSpec` (`bindings/python/src/models.py`).
 - Added `tests/test_model_manager.cpp`, a root-workspace `rust-sdk` CI job, and ignored `target/` and `bindings/rust/target/` in `.gitignore`.
+- Added crates.io publishing preparation matching `webapi-provider`: standalone `Cargo.toml` metadata, `DOCS_RS` + vendored CMake static build fallback in `build.rs`, `tools/package_rust_crates.py`, Rust crate version parity check in `tools/package_release.py`, and disabled `.github/workflows/crates.yml` (`workflow_dispatch` only, `publish.if: false`) ready to enable after the initial manual publish.
 - Added Linux and Windows CUDA 12.6 backend plugin build/packaging CI jobs (`5a9a85e`), PyPI/npm release badges in `README.md`/`README-TR.md` (`a435686`), and pinned `llama.cpp` source archive caching/retry across workflows (`c8de2ca`).
 
 ### Changed
