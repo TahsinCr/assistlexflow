@@ -8,7 +8,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Upgraded `manifests/models.catalog.json` to `schema_version: 2` with official `max_context`, `languages`, `language_count`, `multilingual`, `estimated_vram_mb`, `estimated_ram_mb`, `capabilities` (`thinking`, `default_thinking`, `mtp`, `speculative_draft`, `vision`, `audio`, `video`, `tool_calling`, `streaming`), and `recommended_sampling` metadata while preserving all v1 fields.
 - Added standalone C++20 `model_manager` (`include/assistlexflow/model_manager.hpp`, `src/model_manager.cpp`) with embedded catalog byte array, OS-standard shared cache dir (`ASSISTLEXFLOW_CACHE_DIR`), FIPS 180-4 SHA-256 verification, atomic `.part` downloads with `Range` resume and file locking, platform-native HTTPS (`WinHTTP` / dynamic `libcurl`), cancel tokens, and progress callbacks (`ALF_ENABLE_MODEL_DOWNLOAD`).
-- Extended C99 ABI to `1.1.0-beta` (`ABI 1.1.0`) compatibly via `struct_size`: added `ALF_ERR_OOM`, `ALF_ERR_MODEL_LOAD`, `ALF_ERR_CONTEXT_OVERFLOW`, `ALF_ERR_CANCELLED`, `ALF_ERR_TIMEOUT`, `ALF_ERR_NOT_FOUND`, `ALF_ERR_NETWORK`, `ALF_ERR_CHECKSUM`, `ALF_ERR_UNSUPPORTED`; `alf_backend_mode_t`; `alf_server_state_t`; `alf_resource_usage_t` (`vram_budget_is_advisory = 1`); trailing `max_vram_mb`, `max_threads`, `device_index`, `backend`, and `idle_timeout_ms` fields on `alf_server_config_t`; `alf_server_switch_model`, `alf_server_unload`, `alf_server_ensure_loaded`, `alf_server_touch_activity`, `alf_relay_attach_server`, and `alf_model_*` / `alf_cancel_token_*` APIs.
+- Extended C99 ABI to `1.1.0-beta` (`ABI 1.1.0`, API/source-compatible with new two-part SONAME `libassistlexflow.so.1.1` / `libassistlexflow.1.1.dylib` since `alf_server_config_t` grew from 152 to 176 bytes and `alf_server_config_default()` returns by value): added `ALF_ERR_OOM`, `ALF_ERR_MODEL_LOAD`, `ALF_ERR_CONTEXT_OVERFLOW`, `ALF_ERR_CANCELLED`, `ALF_ERR_TIMEOUT`, `ALF_ERR_NOT_FOUND`, `ALF_ERR_NETWORK`, `ALF_ERR_CHECKSUM`, `ALF_ERR_UNSUPPORTED`; `alf_backend_mode_t`; `alf_server_state_t`; `alf_resource_usage_t` (`vram_budget_is_advisory = 1`); trailing `max_vram_mb`, `max_threads`, `device_index`, `backend`, and `idle_timeout_ms` fields on `alf_server_config_t`; `alf_server_switch_model`, `alf_server_unload`, `alf_server_ensure_loaded`, `alf_server_touch_activity`, `alf_relay_attach_server`, and `alf_model_*` / `alf_cancel_token_*` APIs.
 - Added general-purpose idiomatic Rust SDK workspace with root `Cargo.toml` / `Cargo.lock` and single flat crate `bindings/rust/assistlexflow/` (including `sys.rs` FFI bindings, ABI layout tests, `ModelManager`, `LocalServer`, `RequestOptimizer`, `RelayServer`, optional `async`/`serde` features, and typed HTTP/SSE `client` with `ChatSession`, sampling options, reasoning control, timeout, cancel token, and `GenerationTelemetry`).
 - Added backward-compatible v2 catalog metadata fields (`estimated_vram_mb`, `estimated_ram_mb`, `max_context`, `languages`, `language_count`, `multilingual`, `capabilities`) to Python `ModelSpec` (`bindings/python/src/models.py`).
 - Added `tests/test_model_manager.cpp`, a root-workspace `rust-sdk` CI job, and ignored `target/` and `bindings/rust/target/` in `.gitignore`.
@@ -16,12 +16,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Changed
 
+- Switched `libassistlexflow` CMake `SOVERSION` to `${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}` (`1.1`, matching `AssistVoxFlow` and `webapi-provider`) so future minor ABI changes automatically bump the SONAME.
 - Configured Windows CUDA builds to use `Ninja` + MSVC (`0fcb7be`) and targeted `75-virtual` PTX in CUDA plugin builds so `assistlexflow_cuda` wheels remain under PyPI's 100 MiB limit (`87904a4`, `56eae34`).
 - Clarified `docs/API.md` semantics for `compact_tools` vs `compact_all_tool_json`, `normalize_text_whitespace` scope, `relay.base_url` (`/v1`), and `plan_server_config()` / `auto_scale` (`8034d8a`).
 - Updated `LocalServerConfig` planning (`src/system.cpp`) to honor `max_vram_mb` (advisory budget), `max_threads`, `device_index`, and `backend`, and bumped CMake project version to `1.1.0`.
 
 ### Fixed
 
+- Fixed Rust HTTP/SSE `client` (`bindings/rust/assistlexflow/client.rs`): require `data: [DONE]` on SSE streams (return `Error::Network` on premature EOF instead of reporting `Ok`), decode `Transfer-Encoding: chunked` and `Content-Length` responses, and poll socket reads in `150 ms` slices so `CancelToken::cancel()` promptly interrupts stalled requests.
 - Fixed Windows CUDA 12.6 toolkit setup, missing Linux `cuda-nvml-dev-12-6` header (`nvml.h`), and the Windows keepalive socket close race in `tests/test_relay.cpp` (`f388d60`).
 
 ## [1.0.0-beta] - 2026-12-16

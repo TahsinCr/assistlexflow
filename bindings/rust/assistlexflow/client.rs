@@ -81,6 +81,14 @@ pub struct Client {
     default_timeout: Duration,
 }
 
+struct HttpResponse {
+    status: u16,
+    is_chunked: bool,
+    content_length: Option<usize>,
+    reader: BufReader<TcpStream>,
+    deadline: Instant,
+}
+
 impl Client {
     /// Connects to a loopback or host HTTP base URL ending with `/v1` (or without).
     pub fn new(base_url: impl AsRef<str>) -> Result<Self> {
@@ -185,9 +193,14 @@ impl Client {
         body
     }
 
-    fn send_post(&self, path: &str, body_str: &str, opts: &GenerateOptions) -> Result<(u16, BufReader<TcpStream>)> {
-        let timeout = opts.timeout.unwrap_or(self.default_timeout);
-        let mut stream = self.connect(timeout)?;
+    fn send_post(&self, path: &str, body_str: &str, opts: &GenerateOptions) -> Result<HttpResponse> {
+        let total_timeout = opts.timeout.unwrap_or(self.default_timeout);
+        let deadline = Instant::now() + total_timeout;
+        let mut stream = self.connect(total_timeout)?;
+        // Short read timeout enables responsive CancelToken checks during stalled reads.
+        let poll_timeout = Duration::from_millis(150).min(total_timeout);
+        let _ = stream.set_read_timeout(Some(poll_timeout));
+
         let mut req = format!(
             "POST {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
             self.host,
@@ -218,20 +231,30 @@ impl Client {
 
         let mut reader = BufReader::new(stream);
         let mut status_line = String::new();
-        reader.read_line(&mut status_line).map_err(map_io_err)?;
+        read_line_cancelable(&mut reader, &mut status_line, opts.cancel.as_ref(), deadline)?;
         let status: u16 = status_line
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| Error::Network(format!("invalid HTTP status line: {status_line:?}")))?;
+        let mut is_chunked = false;
+        let mut content_length: Option<usize> = None;
         loop {
             let mut line = String::new();
-            let n = reader.read_line(&mut line).map_err(map_io_err)?;
+            let n = read_line_cancelable(&mut reader, &mut line, opts.cancel.as_ref(), deadline)?;
             if n == 0 || line == "\r\n" || line == "\n" {
                 break;
             }
+            let lower = line.to_ascii_lowercase();
+            if let Some(val) = lower.strip_prefix("transfer-encoding:") {
+                if val.contains("chunked") {
+                    is_chunked = true;
+                }
+            } else if let Some(val) = lower.strip_prefix("content-length:") {
+                content_length = val.trim().parse::<usize>().ok();
+            }
         }
-        Ok((status, reader))
+        Ok(HttpResponse { status, is_chunked, content_length, reader, deadline })
     }
 
     pub fn generate(&self, messages: &[ChatMessage], opts: &GenerateOptions) -> Result<GenerateResponse> {
@@ -242,12 +265,18 @@ impl Client {
         let payload = self.build_payload(messages, opts, false);
         let body_str = serde_json::to_string(&payload).map_err(|e| Error::Json(e.to_string()))?;
         let path = format!("{}/chat/completions", self.prefix);
-        let (status, mut reader) = self.send_post(&path, &body_str, opts)?;
+        let mut res = self.send_post(&path, &body_str, opts)?;
 
-        let mut raw = String::new();
-        reader.read_to_string(&mut raw).map_err(map_io_err)?;
-        if !(200..300).contains(&status) {
-            return Err(classify_http_error(status, &raw));
+        let raw_bytes = read_http_body(
+            &mut res.reader,
+            res.is_chunked,
+            res.content_length,
+            opts.cancel.as_ref(),
+            res.deadline,
+        )?;
+        let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+        if !(200..300).contains(&res.status) {
+            return Err(classify_http_error(res.status, &raw));
         }
 
         let val: Value = serde_json::from_str(&raw).map_err(|e| Error::Json(e.to_string()))?;
@@ -293,46 +322,31 @@ impl Client {
         let payload = self.build_payload(messages, opts, true);
         let body_str = serde_json::to_string(&payload).map_err(|e| Error::Json(e.to_string()))?;
         let path = format!("{}/chat/completions", self.prefix);
-        let (status, mut reader) = self.send_post(&path, &body_str, opts)?;
+        let mut res = self.send_post(&path, &body_str, opts)?;
 
-        if !(200..300).contains(&status) {
-            let mut raw = String::new();
-            let _ = reader.read_to_string(&mut raw);
-            return Err(classify_http_error(status, &raw));
+        if !(200..300).contains(&res.status) {
+            let raw_bytes = read_http_body(&mut res.reader, res.is_chunked, res.content_length, opts.cancel.as_ref(), res.deadline)
+                .unwrap_or_default();
+            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+            return Err(classify_http_error(res.status, &raw));
         }
 
         let mut content = String::new();
         let mut reasoning_content = String::new();
         let mut ttft_ms: Option<f64> = None;
         let mut last_tel = GenerationTelemetry::default();
-        let mut line = String::new();
+        let mut saw_done = false;
+        let mut body_reader = HttpBodyLineReader::new(&mut res.reader, res.is_chunked, opts.cancel.as_ref(), res.deadline);
 
-        loop {
-            if opts.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
-                return Err(Error::Cancelled("stream cancelled".into()));
-            }
-            line.clear();
-            let n = reader.read_line(&mut line).map_err(map_io_err)?;
-            if n == 0 {
-                break;
-            }
+        while let Some(line) = body_reader.next_line()? {
             let trimmed = line.trim();
             if !trimmed.starts_with("data:") {
                 continue;
             }
             let data = trimmed[5..].trim();
             if data == "[DONE]" {
-                let mut tel = last_tel.clone();
-                tel.ttft_ms = tel.ttft_ms.or(ttft_ms);
-                tel.total_ms = started.elapsed().as_secs_f64() * 1000.0;
-                let done_chunk = StreamChunk {
-                    delta: String::new(),
-                    reasoning_delta: String::new(),
-                    done: true,
-                    telemetry: Some(tel.clone()),
-                };
-                let _ = on_chunk(&done_chunk);
-                return Ok(GenerateResponse { content, reasoning_content, telemetry: tel });
+                saw_done = true;
+                break;
             }
             let val: Value = match serde_json::from_str(data) {
                 Ok(v) => v,
@@ -385,8 +399,21 @@ impl Client {
             }
         }
 
+        if !saw_done {
+            return Err(Error::Network(
+                "stream ended unexpectedly before [DONE]".into(),
+            ));
+        }
+
         last_tel.ttft_ms = last_tel.ttft_ms.or(ttft_ms);
         last_tel.total_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let done_chunk = StreamChunk {
+            delta: String::new(),
+            reasoning_delta: String::new(),
+            done: true,
+            telemetry: Some(last_tel.clone()),
+        };
+        let _ = on_chunk(&done_chunk);
         Ok(GenerateResponse { content, reasoning_content, telemetry: last_tel })
     }
 
@@ -507,11 +534,177 @@ impl<'a> ChatSession<'a> {
     }
 }
 
-fn map_io_err(e: std::io::Error) -> Error {
-    if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock {
-        Error::Timeout(e.to_string())
-    } else {
-        Error::Network(e.to_string())
+fn is_timeout_err(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock
+}
+
+fn check_cancel_deadline(cancel: Option<&CancelToken>, deadline: Instant) -> Result<()> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(Error::Cancelled("request cancelled".into()));
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::Timeout("request timed out".into()));
+    }
+    Ok(())
+}
+
+fn read_line_cancelable(
+    reader: &mut BufReader<TcpStream>,
+    out: &mut String,
+    cancel: Option<&CancelToken>,
+    deadline: Instant,
+) -> Result<usize> {
+    out.clear();
+    loop {
+        check_cancel_deadline(cancel, deadline)?;
+        match reader.read_line(out) {
+            Ok(n) => return Ok(n),
+            Err(e) if is_timeout_err(&e) => continue,
+            Err(e) => return Err(Error::Network(e.to_string())),
+        }
+    }
+}
+
+fn read_exact_cancelable(
+    reader: &mut BufReader<TcpStream>,
+    out: &mut [u8],
+    cancel: Option<&CancelToken>,
+    deadline: Instant,
+) -> Result<()> {
+    let mut off = 0;
+    while off < out.len() {
+        check_cancel_deadline(cancel, deadline)?;
+        match reader.read(&mut out[off..]) {
+            Ok(0) => return Err(Error::Network("unexpected EOF reading HTTP body".into())),
+            Ok(n) => off += n,
+            Err(e) if is_timeout_err(&e) => continue,
+            Err(e) => return Err(Error::Network(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
+fn read_http_body(
+    reader: &mut BufReader<TcpStream>,
+    is_chunked: bool,
+    content_length: Option<usize>,
+    cancel: Option<&CancelToken>,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
+    if is_chunked {
+        let mut out = Vec::new();
+        let mut size_line = String::new();
+        loop {
+            let n = read_line_cancelable(reader, &mut size_line, cancel, deadline)?;
+            if n == 0 {
+                return Err(Error::Network("unexpected EOF in chunked HTTP body".into()));
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let chunk_len = usize::from_str_radix(hex, 16)
+                .map_err(|_| Error::Network(format!("invalid chunk size: {hex:?}")))?;
+            if chunk_len == 0 {
+                let mut trailer = String::new();
+                loop {
+                    let tn = read_line_cancelable(reader, &mut trailer, cancel, deadline)?;
+                    if tn == 0 || trailer == "\r\n" || trailer == "\n" {
+                        break;
+                    }
+                }
+                break;
+            }
+            let start = out.len();
+            out.resize(start + chunk_len, 0);
+            read_exact_cancelable(reader, &mut out[start..], cancel, deadline)?;
+            let mut crlf = String::new();
+            let _ = read_line_cancelable(reader, &mut crlf, cancel, deadline)?;
+        }
+        return Ok(out);
+    }
+
+    if let Some(len) = content_length {
+        let mut out = vec![0u8; len];
+        read_exact_cancelable(reader, &mut out, cancel, deadline)?;
+        return Ok(out);
+    }
+
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        check_cancel_deadline(cancel, deadline)?;
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if is_timeout_err(&e) => continue,
+            Err(e) => return Err(Error::Network(e.to_string())),
+        }
+    }
+    Ok(out)
+}
+
+struct HttpBodyLineReader<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    is_chunked: bool,
+    cancel: Option<&'a CancelToken>,
+    deadline: Instant,
+    pending: Vec<u8>,
+    eof: bool,
+}
+
+impl<'a> HttpBodyLineReader<'a> {
+    fn new(
+        reader: &'a mut BufReader<TcpStream>,
+        is_chunked: bool,
+        cancel: Option<&'a CancelToken>,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            reader,
+            is_chunked,
+            cancel,
+            deadline,
+            pending: Vec::new(),
+            eof: false,
+        }
+    }
+
+    fn next_line(&mut self) -> Result<Option<String>> {
+        if !self.is_chunked {
+            let mut line = String::new();
+            let n = read_line_cancelable(self.reader, &mut line, self.cancel, self.deadline)?;
+            return Ok(if n == 0 { None } else { Some(line) });
+        }
+
+        loop {
+            if let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = self.pending.drain(..=pos).collect();
+                return Ok(Some(String::from_utf8_lossy(&line_bytes).into_owned()));
+            }
+            if self.eof {
+                if self.pending.is_empty() {
+                    return Ok(None);
+                }
+                let rem: Vec<u8> = std::mem::take(&mut self.pending);
+                return Ok(Some(String::from_utf8_lossy(&rem).into_owned()));
+            }
+
+            let mut size_line = String::new();
+            let n = read_line_cancelable(self.reader, &mut size_line, self.cancel, self.deadline)?;
+            if n == 0 {
+                return Err(Error::Network("unexpected EOF in chunked SSE stream".into()));
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let chunk_len = usize::from_str_radix(hex, 16)
+                .map_err(|_| Error::Network(format!("invalid SSE chunk size: {hex:?}")))?;
+            if chunk_len == 0 {
+                self.eof = true;
+                continue;
+            }
+            let start = self.pending.len();
+            self.pending.resize(start + chunk_len, 0);
+            read_exact_cancelable(self.reader, &mut self.pending[start..], self.cancel, self.deadline)?;
+            let mut crlf = String::new();
+            let _ = read_line_cancelable(self.reader, &mut crlf, self.cancel, self.deadline)?;
+        }
     }
 }
 

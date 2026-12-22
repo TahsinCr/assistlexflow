@@ -184,4 +184,182 @@ mod tests {
 
         handle.join().unwrap();
     }
+
+    #[cfg(feature = "client")]
+    fn read_mock_http_req(stream: &mut std::net::TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = stream.read(&mut chunk).expect("read");
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let hdrs = String::from_utf8_lossy(&data[..pos]);
+                    for line in hdrs.lines() {
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if data.len() >= end + content_len {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    #[cfg(feature = "client")]
+    fn encode_chunked(parts: &[&str]) -> String {
+        let mut out = String::new();
+        for p in parts {
+            out.push_str(&format!("{:x}\r\n{}\r\n", p.len(), p));
+        }
+        out.push_str("0\r\n\r\n");
+        out
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn stream_eof_before_done_returns_network_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let _ = read_mock_http_req(&mut s);
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse}"
+            )
+            .unwrap();
+            let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        });
+
+        let client = Client::new(format!("http://{addr}/v1")).expect("client");
+        let mut saw_done = false;
+        let res = client.generate_stream(
+            &[ChatMessage::user("hi")],
+            &GenerateOptions::default(),
+            |c| {
+                if c.done {
+                    saw_done = true;
+                }
+                true
+            },
+        );
+        assert!(matches!(res, Err(Error::Network(_))), "expected Network error, got {res:?}");
+        assert!(!saw_done, "must not emit done=true when [DONE] was never received");
+        handle.join().unwrap();
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn typed_client_handles_chunked_json_and_sse() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            // 1) Chunked JSON response
+            let (mut s1, _) = listener.accept().expect("accept1");
+            let _ = read_mock_http_req(&mut s1);
+            let body = encode_chunked(&[
+                r#"{"choices":[{"message":{"role":"assistant","#,
+                r#""content":"Chunked OK"},"finish_reason":"stop"}]}"#,
+            ]);
+            write!(
+                s1,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+            let _ = s1.flush();
+            let _ = s1.shutdown(std::net::Shutdown::Write);
+
+            // 2) Chunked SSE response
+            let (mut s2, _) = listener.accept().expect("accept2");
+            let _ = read_mock_http_req(&mut s2);
+            let sse = encode_chunked(&[
+                "data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"llo\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ]);
+            write!(
+                s2,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{sse}"
+            )
+            .unwrap();
+            let _ = s2.flush();
+            let _ = s2.shutdown(std::net::Shutdown::Write);
+        });
+
+        let client = Client::new(format!("http://{addr}/v1")).expect("client");
+        let resp = client
+            .generate(&[ChatMessage::user("hi")], &GenerateOptions::default())
+            .expect("chunked json");
+        assert_eq!(resp.content, "Chunked OK");
+
+        let mut done_seen = false;
+        let mut text = String::new();
+        let sresp = client
+            .generate_stream(&[ChatMessage::user("hi")], &GenerateOptions::default(), |c| {
+                text.push_str(&c.delta);
+                if c.done {
+                    done_seen = true;
+                }
+                true
+            })
+            .expect("chunked sse");
+        assert_eq!(text, "Hello");
+        assert_eq!(sresp.content, "Hello");
+        assert!(done_seen, "expected done=true after [DONE]");
+        handle.join().unwrap();
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn cancel_token_aborts_stalled_socket_read_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let handle = thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let _ = read_mock_http_req(&mut s);
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+        });
+
+        let token = CancelToken::new();
+        let cancel_clone = token.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(80));
+            cancel_clone.cancel();
+        });
+
+        let client = Client::new(format!("http://{addr}/v1")).expect("client");
+        let opts = GenerateOptions {
+            timeout: Some(std::time::Duration::from_secs(10)),
+            cancel: Some(token),
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let res = client.generate(&[ChatMessage::user("stall")], &opts);
+        let elapsed = started.elapsed();
+
+        let _ = tx.send(());
+        canceller.join().unwrap();
+        handle.join().unwrap();
+
+        assert!(matches!(res, Err(Error::Cancelled(_))), "expected Cancelled, got {res:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "cancellation took too long: {elapsed:?}"
+        );
+    }
 }
