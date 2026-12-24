@@ -94,6 +94,16 @@ fn build_from_vendor_cmake(manifest_dir: &Path, target_os: &str) -> (PathBuf, Pa
         .expect("failed to invoke cmake");
     assert!(status.success(), "cmake configure failed for assistlexflow");
 
+    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(1, 4))
+                .unwrap_or(2)
+        });
+
     let build_status = Command::new("cmake")
         .arg("--build")
         .arg(&build_dir)
@@ -102,6 +112,7 @@ fn build_from_vendor_cmake(manifest_dir: &Path, target_os: &str) -> (PathBuf, Pa
         .arg("--target")
         .arg("assistlexflow")
         .arg("--parallel")
+        .arg(jobs.to_string())
         .status()
         .expect("failed to invoke cmake --build");
     assert!(build_status.success(), "cmake build failed for assistlexflow");

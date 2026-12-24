@@ -1,0 +1,16 @@
+[package]
+name = "assistlexflow-cuda"
+version = "1.1.0-beta"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/TahsinCr/assistlexflow"
+homepage = "https://github.com/TahsinCr/assistlexflow"
+documentation = "https://docs.rs/assistlexflow-cuda"
+rust-version = "1.75"
+description = "Optional CUDA GGML backend plugin locator and installer for AssistLexFlow (matching the PyPI assistlexflow-cuda and npm @tahsincr/assistlexflow-cuda-* strategy)"
+keywords = ["llm", "cuda", "ggml", "llama-cpp", "local-ai"]
+categories = ["api-bindings", "hardware-support"]
+
+[lib]
+name = "assistlexflow_cuda"
+path = "lib.rs"

@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistlexflow-cuda"
+version = "1.1.0-beta"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
