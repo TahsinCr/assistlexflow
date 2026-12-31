@@ -287,12 +287,24 @@ ALF_API int alf_cancel_token_is_cancelled(const alf_cancel_token_t * token);
 ALF_API void alf_cancel_token_free(alf_cancel_token_t * token);
 
 ALF_API alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len);
+ALF_API alf_status_t alf_model_default_cache_root(char * out_buf, size_t out_cap);
 ALF_API alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap);
+ALF_API alf_status_t alf_runtime_default_dir(const char * version, char * out_buf, size_t out_cap);
+ALF_API alf_status_t alf_runtime_ensure_server(
+    const char * version,   /* NULL => library default version */
+    const char * cache_dir, /* NULL => default cache root */
+    alf_cancel_token_t * cancel_token,
+    alf_download_progress_cb_t on_progress,
+    void * user_data,
+    char * out_path,
+    size_t out_cap
+);
 ALF_API alf_status_t alf_model_resolve_cached(
     const char * kind,
     const char * name_or_family,
     const char * quant,
     const char * cache_dir, /* NULL => default cache dir */
+    int verify,             /* 0 => fast sidecar check, non-zero => force full SHA-256 */
     char * out_path,
     size_t out_cap
 );

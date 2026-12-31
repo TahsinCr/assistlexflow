@@ -1,4 +1,5 @@
 #include "assistlexflow/system.hpp"
+#include "assistlexflow/model_manager.hpp"
 
 #include <algorithm>
 #include <array>
@@ -192,6 +193,38 @@ HardwareProfile probe_hardware() {
     return hw;
 }
 
+namespace {
+
+struct BundledBackends {
+    bool has_dynamic_plugins = false;
+    bool cuda = false;
+    bool vulkan = false;
+    bool metal = false;
+    bool cpu = false;
+};
+
+BundledBackends inspect_bundled_backends(const std::optional<std::filesystem::path> & server_path) {
+    BundledBackends out;
+    if (!server_path.has_value() || server_path->empty()) return out;
+    const auto dir = server_path->parent_path();
+    if (dir.empty()) return out;
+    std::error_code ec;
+    auto has_any = [&](std::initializer_list<const char *> names) {
+        for (const char * n : names) {
+            if (std::filesystem::is_regular_file(dir / n, ec)) return true;
+        }
+        return false;
+    };
+    out.cuda = has_any({"libggml-cuda.so", "ggml-cuda.dll", "libggml-cuda.dll"});
+    out.metal = has_any({"libggml-metal.dylib", "ggml-metal.dylib", "libggml-metal.so"});
+    out.vulkan = has_any({"libggml-vulkan.so", "ggml-vulkan.dll", "libggml-vulkan.dll"});
+    out.cpu = has_any({"libggml-cpu.so", "ggml-cpu.dll", "libggml-cpu.dll"});
+    out.has_dynamic_plugins = out.cuda || out.metal || out.vulkan || out.cpu;
+    return out;
+}
+
+}  // namespace
+
 LocalServerConfig plan_server_config(
     const HardwareProfile & hw,
     LocalServerConfig user_config,
@@ -202,6 +235,11 @@ LocalServerConfig plan_server_config(
     if (cfg.context == 0) {
         cfg.context = 65536;
     }
+
+    const BundledBackends bundled = inspect_bundled_backends(cfg.server);
+    const bool use_cuda = hw.cuda_available && (!bundled.has_dynamic_plugins || bundled.cuda);
+    const bool use_metal = hw.metal_available && (!bundled.has_dynamic_plugins || bundled.metal);
+    const bool use_vulkan = hw.vulkan_available && (!bundled.has_dynamic_plugins || bundled.vulkan);
 
     std::uint64_t model_bytes = model_bytes_override;
     if (model_bytes == 0 && !cfg.model.empty()) {
@@ -222,25 +260,20 @@ LocalServerConfig plan_server_config(
                 cfg.device = "none";
                 break;
             case ServerBackendMode::Cuda:
-                cfg.device = "CUDA" + dev_idx;
+                cfg.device = (bundled.has_dynamic_plugins && !bundled.cuda) ? "none" : ("CUDA" + dev_idx);
                 break;
             case ServerBackendMode::Vulkan:
-                cfg.device = "Vulkan" + dev_idx;
+                cfg.device = (bundled.has_dynamic_plugins && !bundled.vulkan) ? "none" : ("Vulkan" + dev_idx);
                 break;
             case ServerBackendMode::Metal:
-                // Metal uses unified memory directly; omit explicit --device.
+                if (bundled.has_dynamic_plugins && !bundled.metal) cfg.device = "none";
                 break;
             case ServerBackendMode::Gpu:
-                if (hw.cuda_available) cfg.device = "CUDA" + dev_idx;
-                else if (hw.metal_available) { /* unified Metal */ }
-                else if (hw.vulkan_available) cfg.device = "Vulkan" + dev_idx;
-                else cfg.device = "none";
-                break;
             case ServerBackendMode::Auto:
             default:
-                if (hw.cuda_available) cfg.device = "CUDA" + dev_idx;
-                else if (hw.metal_available) { /* unified Metal */ }
-                else if (hw.vulkan_available) cfg.device = "Vulkan" + dev_idx;
+                if (use_cuda) cfg.device = "CUDA" + dev_idx;
+                else if (use_metal) { /* unified Metal */ }
+                else if (use_vulkan) cfg.device = "Vulkan" + dev_idx;
                 else cfg.device = "none";
                 break;
         }
@@ -249,7 +282,7 @@ LocalServerConfig plan_server_config(
     const bool is_cpu =
         (cfg.device.has_value() && *cfg.device == "none") ||
         (cfg.backend == ServerBackendMode::Cpu) ||
-        (!hw.cuda_available && !hw.metal_available && !hw.vulkan_available);
+        (!use_cuda && !use_metal && !use_vulkan);
 
     if (!cfg.threads.has_value()) {
         if (is_cpu) {

@@ -2,6 +2,23 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added `default_cache_root()` / `alf_model_default_cache_root()` and `default_runtime_dir()` / `alf_runtime_default_dir()` (`~/.cache/assistlexflow` base root, `/models`, and `/runtime/<version>`).
+- Added native `llama-server` runtime provisioning (`ensure_llama_server_runtime()` / `alf_runtime_ensure_server()` / Rust `assistlexflow::ensure_llama_server()`) with atomic staging, file locking, cancellation, and progress callbacks, and added `default_runtime_dir()/bin` to `LocalServerConfig::resolve_server_binary()`.
+- Added `.verified` sidecar metadata (`size`, `mtime_ns`, `sha256`) and explicit `verify` flag on `resolve_cached_model()` / `alf_model_resolve_cached()` / Rust `ModelManager::resolve_cached_with_verify()` so repeated cache lookups avoid full multi-GB SHA-256 rescans.
+
+### Changed
+
+- Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) to eliminate all 51 catalog filename collisions (e.g., `qwen3.5-2b` vs `qwen3.5-2b-mtp`, `gemma-4-e2b` vs `gemma-4-e2b-qat`, `draft`, and `mmproj`).
+- Optimized model downloads (`src/model_manager.cpp`): 512 KiB libcurl socket buffer / 256 KiB WinHTTP read buffer, 1 MiB file write buffer, TCP keepalive, `CURLOPT_NOSIGNAL`, stall timeout (`LOW_SPEED_LIMIT`/`TIME`), `100 ms / 512 KiB` progress throttling, disk free-space precheck, HTTP `200` vs `206` safe resume handling (truncates `.part` on ignored `Range`), and 3× exponential-backoff retry resuming from `.part`.
+
+### Fixed
+
+- Fixed `plan_server_config()` (`src/system.cpp`) to inspect sibling dynamic GGML plugins (`libggml-{cuda,vulkan,metal,cpu}` / DLL / dylib) next to `cfg.server` before choosing `CUDA0`/`Vulkan0`, preventing crashes when a CUDA host runs a bundled Vulkan/CPU `llama-server`.
+
 ## [1.1.0-beta] - 2026-12-22
 
 ### Added

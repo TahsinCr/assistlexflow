@@ -92,10 +92,19 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
           "0000000000000000000000000000000000000000000000000000000000000000") == ALF_ERR_CHECKSUM,
           "bad SHA-256 should return ALF_ERR_CHECKSUM");
 
-    // 3. Default cache dir check
+    // 3. Default cache root / models dir / runtime dir check
+    char root_buf[512]{};
     char cache_buf[512]{};
+    char rt_buf[512]{};
+    check(alf_model_default_cache_root(root_buf, sizeof(root_buf)) == ALF_OK && root_buf[0] != '\0',
+          "alf_model_default_cache_root failed");
     check(alf_model_default_cache_dir(cache_buf, sizeof(cache_buf)) == ALF_OK && cache_buf[0] != '\0',
           "alf_model_default_cache_dir failed");
+    check(alf_runtime_default_dir("1.1.0-beta", rt_buf, sizeof(rt_buf)) == ALF_OK &&
+          std::string(rt_buf).find("runtime") != std::string::npos,
+          "alf_runtime_default_dir failed");
+    check(std::filesystem::path(cache_buf).filename() == "models",
+          "default_model_cache_dir should end in models");
 
     // 4. Local mock HTTP download + progress + SHA-256 + delete
     const std::string payload = "assistlexflow-mock-model-payload-1234567890";
@@ -154,7 +163,41 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(dl_rc == ALF_OK, alf_last_error());
     check(std::filesystem::is_regular_file(out_path), "downloaded file missing");
     check(alf_model_resolve_cached("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str(),
-          out_path, sizeof(out_path)) == ALF_OK, "resolve_cached failed");
+          0, out_path, sizeof(out_path)) == ALF_OK, "resolve_cached (sidecar) failed");
+    // Ensure .verified sidecar was written and verify=1 catches tampering.
+    check(std::filesystem::is_regular_file(std::string(out_path) + ".verified"),
+          ".verified sidecar missing after download");
+    {
+        std::ofstream tamper(out_path, std::ios::binary | std::ios::trunc);
+        tamper << "corrupted-payload-0000000000000000000000";
+    }
+    check(alf_model_resolve_cached("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str(),
+          1, out_path, sizeof(out_path)) == ALF_ERR_CHECKSUM,
+          "verify=1 should detect tampered cached model");
+    check(!std::filesystem::is_regular_file(std::string(out_path) + ".verified"),
+          "stale .verified sidecar should be removed on checksum mismatch");
+
+    // 4b. Collision-free bucket paths for models sharing identical filename.
+    {
+        auto c2 = tmp / "collision_cat.json";
+        nlohmann::json j = {
+            {"schema_version", 2},
+            {"models", nlohmann::json::array({
+                {{"kind", "llm"}, {"name", "model-a"}, {"family", "model-a"}, {"quant", "q4"}, {"filename", "shared.gguf"}, {"url", "http://127.0.0.1:" + std::to_string(port) + "/model.gguf"}, {"sha256", expected_sha}},
+                {{"kind", "llm"}, {"name", "model-b"}, {"family", "model-b"}, {"quant", "q4"}, {"filename", "shared.gguf"}, {"url", "http://127.0.0.1:" + std::to_string(port) + "/model.gguf"}, {"sha256", expected_sha}}
+            })}
+        };
+        {
+            std::ofstream ofs(c2);
+            ofs << j.dump();
+        }
+        set_env_var("ASSISTLEXFLOW_CATALOG_PATH", c2.string().c_str());
+        char pa[512]{}, pb[512]{};
+        check(alf_model_download("llm", "model-a", "q4", (tmp / "col").string().c_str(), nullptr, nullptr, nullptr, pa, sizeof(pa)) == ALF_OK, alf_last_error());
+        check(alf_model_download("llm", "model-b", "q4", (tmp / "col").string().c_str(), nullptr, nullptr, nullptr, pb, sizeof(pb)) == ALF_OK, alf_last_error());
+        check(std::string(pa) != std::string(pb), "duplicate filenames must resolve to distinct cache paths");
+        set_env_var("ASSISTLEXFLOW_CATALOG_PATH", custom_cat.string().c_str());
+    }
 
     // 5. Cancel token test
     alf_cancel_token_t * tok = alf_cancel_token_create();
@@ -169,7 +212,7 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(alf_model_delete("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str()) == ALF_OK,
           "alf_model_delete failed");
     check(alf_model_resolve_cached("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str(),
-          out_path, sizeof(out_path)) == ALF_ERR_NOT_FOUND, "deleted model should not resolve");
+          0, out_path, sizeof(out_path)) == ALF_ERR_NOT_FOUND, "deleted model should not resolve");
 
     set_env_var("ASSISTLEXFLOW_CATALOG_PATH", nullptr);
     svr.stop();
@@ -190,6 +233,28 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(planned.threads.has_value() && *planned.threads <= 3u, "max_threads cap not honored");
     check(planned.device.has_value() && *planned.device == "Vulkan2", "backend/device_index not honored");
     check(planned.n_gpu_layers.has_value() && *planned.n_gpu_layers == "auto", "max_vram_mb should trigger auto offload");
+
+    // 8. Bundled GGML plugin inspection prevents picking CUDA0 when only Vulkan+CPU plugins exist.
+    {
+        auto bin_dir = tmp / "fake_rt" / "bin";
+        std::filesystem::create_directories(bin_dir);
+        auto srv = bin_dir / "llama-server";
+        { std::ofstream(srv) << ""; }
+        { std::ofstream(bin_dir / "libggml-cpu.so") << ""; }
+        { std::ofstream(bin_dir / "libggml-vulkan.so") << ""; }
+        assistlexflow::HardwareProfile h;
+        h.cuda_available = true;
+        h.vulkan_available = true;
+        h.vram_total_mb = 8192;
+        h.vram_free_mb = 8192;
+        h.cpu_cores = 8;
+        assistlexflow::LocalServerConfig sc;
+        sc.server = srv;
+        sc.backend = assistlexflow::ServerBackendMode::Auto;
+        auto pl = assistlexflow::plan_server_config(h, sc, 1024ULL * 1024ULL * 1024ULL);
+        check(pl.device.has_value() && *pl.device == "Vulkan0",
+              "plan_server_config must prefer bundled Vulkan plugin over absent CUDA plugin");
+    }
 
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);

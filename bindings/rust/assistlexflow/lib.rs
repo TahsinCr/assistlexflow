@@ -14,7 +14,10 @@ pub use cancel::CancelToken;
 pub use client::{ChatMessage, ChatSession, Client, GenerateOptions, GenerateResponse, GenerationTelemetry, StreamChunk};
 pub use error::{Error, Result};
 pub use hardware::{abi_version, hardware_profile, version, BackendMode, DeviceType, HardwareProfile, ResourceUsage, ServerState};
-pub use models::{catalog_json, default_cache_dir, verify_sha256, ModelCapabilities, ModelManager, ModelSpec};
+pub use models::{
+    catalog_json, default_cache_dir, default_cache_root, default_runtime_dir, ensure_llama_server,
+    verify_sha256, ModelCapabilities, ModelManager, ModelSpec,
+};
 #[cfg(feature = "serde")]
 pub use models::parse_catalog;
 pub use optimizer::{OptimizationConfig, OptimizationStats, RequestOptimizer, SamplingProfile};

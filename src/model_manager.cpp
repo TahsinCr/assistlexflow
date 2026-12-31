@@ -243,12 +243,120 @@ std::filesystem::path resolve_cache_root(const std::filesystem::path & override_
     return default_model_cache_dir();
 }
 
+std::string safe_segment(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.') {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        } else {
+            out.push_back('_');
+        }
+    }
+    while (!out.empty() && (out.front() == '.' || out.front() == '_')) out.erase(out.begin());
+    while (!out.empty() && out.back() == '.') out.pop_back();
+    return out.empty() ? std::string("model") : out;
+}
+
 std::filesystem::path safe_model_dest(
     const std::filesystem::path & cache_root,
     const CatalogEntry & entry
 ) {
     const std::filesystem::path fname = std::filesystem::path(entry.filename).filename();
-    return cache_root / entry.kind / fname;
+    const std::string bucket = safe_segment(entry.name.empty() ? entry.family : entry.name);
+    return cache_root / safe_segment(entry.kind) / bucket / fname;
+}
+
+std::filesystem::path verified_sidecar_path(const std::filesystem::path & file_path) {
+    return std::filesystem::path(file_path.string() + ".verified");
+}
+
+struct FileStatStamp {
+    std::uint64_t size = 0;
+    std::int64_t mtime_ns = 0;
+};
+
+bool stat_file_stamp(const std::filesystem::path & path, FileStatStamp & out) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec) return false;
+    const auto mt = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(mt.time_since_epoch()).count();
+    out.size = static_cast<std::uint64_t>(sz);
+    out.mtime_ns = static_cast<std::int64_t>(ns);
+    return true;
+}
+
+bool verified_sidecar_matches(
+    const std::filesystem::path & model_path,
+    std::string_view expected_sha256
+) {
+    FileStatStamp st;
+    if (!stat_file_stamp(model_path, st)) return false;
+    std::ifstream ifs(verified_sidecar_path(model_path), std::ios::binary);
+    if (!ifs) return false;
+    const json j = json::parse(ifs, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    if (j.value("size", std::uint64_t{0}) != st.size) return false;
+    if (j.value("mtime_ns", std::int64_t{0}) != st.mtime_ns) return false;
+    const std::string recorded = to_lower(j.value("sha256", ""));
+    return !recorded.empty() && recorded == to_lower(expected_sha256);
+}
+
+void write_verified_sidecar(
+    const std::filesystem::path & model_path,
+    std::string_view sha256_hex
+) {
+    FileStatStamp st;
+    if (!stat_file_stamp(model_path, st)) return;
+    const auto sidecar = verified_sidecar_path(model_path);
+    const auto tmp = std::filesystem::path(sidecar.string() + ".tmp");
+    json j = {
+        {"size", st.size},
+        {"mtime_ns", st.mtime_ns},
+        {"sha256", to_lower(sha256_hex)},
+    };
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return;
+        const std::string s = j.dump();
+        ofs.write(s.data(), static_cast<std::streamsize>(s.size()));
+        ofs.flush();
+        if (!ofs) return;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, sidecar, ec);
+    if (ec) {
+        std::filesystem::remove(sidecar, ec);
+        ec.clear();
+        std::filesystem::rename(tmp, sidecar, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, ec);
+        }
+    }
+}
+
+void remove_verified_sidecar(const std::filesystem::path & model_path) {
+    std::error_code ec;
+    std::filesystem::remove(verified_sidecar_path(model_path), ec);
+}
+
+bool check_free_space(const std::filesystem::path & dir, std::uint64_t needed_bytes, std::string & err_msg) {
+    if (needed_bytes == 0) return true;
+    std::error_code ec;
+    const auto sp = std::filesystem::space(dir, ec);
+    if (ec) return true;  // Best-effort check.
+    constexpr std::uint64_t kHeadroom = 64ULL * 1024ULL * 1024ULL;
+    const std::uint64_t required = needed_bytes + kHeadroom;
+    if (sp.available < required) {
+        err_msg = "insufficient disk space for download (need " +
+                  std::to_string(required / (1024ULL * 1024ULL)) + " MiB, have " +
+                  std::to_string(sp.available / (1024ULL * 1024ULL)) + " MiB)";
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,33 +397,39 @@ bool parse_url_win(const std::string & url, ParsedUrl & out) {
     return !out.host.empty();
 }
 
-ModelManagerResult http_download_to_file(
+ModelManagerResult http_download_once(
     const std::string & url,
     const std::filesystem::path & part_path,
     std::uint64_t resume_from,
     const std::atomic<bool> * cancel_flag,
-    const DownloadProgressFn & on_progress
+    const DownloadProgressFn & on_progress,
+    bool & out_retryable,
+    long & out_http_status
 ) {
+    out_retryable = false;
+    out_http_status = 0;
     ParsedUrl pu;
     if (!parse_url_win(url, pu)) {
         return {ModelManagerError::InvalidArg, "invalid download URL", {}};
     }
     HINTERNET hSession = WinHttpOpen(L"AssistLexFlow/1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) return {ModelManagerError::Network, "WinHttpOpen failed", {}};
+    if (!hSession) { out_retryable = true; return {ModelManagerError::Network, "WinHttpOpen failed", {}}; }
     auto cleanup_session = [&]() { WinHttpCloseHandle(hSession); };
 
+    WinHttpSetTimeouts(hSession, 15000, 30000, 30000, 60000);
     DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
 
     HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-    if (!hConnect) { cleanup_session(); return {ModelManagerError::Network, "WinHttpConnect failed", {}}; }
+    if (!hConnect) { cleanup_session(); out_retryable = true; return {ModelManagerError::Network, "WinHttpConnect failed", {}}; }
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", pu.path.c_str(), nullptr,
                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                             pu.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!hRequest) {
         WinHttpCloseHandle(hConnect);
         cleanup_session();
+        out_retryable = true;
         return {ModelManagerError::Network, "WinHttpOpenRequest failed", {}};
     }
 
@@ -332,6 +446,7 @@ ModelManagerResult http_download_to_file(
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
         cleanup_session();
+        out_retryable = true;
         return {ModelManagerError::Network, "WinHTTP request failed", {}};
     }
 
@@ -339,6 +454,7 @@ ModelManagerResult http_download_to_file(
     DWORD sc_size = sizeof(status_code);
     WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_size, WINHTTP_NO_HEADER_INDEX);
+    out_http_status = static_cast<long>(status_code);
     if (status_code == 416 && resume_from > 0) {
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
@@ -349,6 +465,7 @@ ModelManagerResult http_download_to_file(
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
         cleanup_session();
+        out_retryable = (status_code == 429 || status_code >= 500);
         return {ModelManagerError::Network, "HTTP status " + std::to_string(status_code), {}};
     }
 
@@ -363,7 +480,10 @@ ModelManagerResult http_download_to_file(
     const std::uint64_t total = appending ? (resume_from + content_len) : content_len;
     std::uint64_t downloaded = appending ? resume_from : 0;
 
-    std::ofstream ofs(part_path, std::ios::binary | (appending ? std::ios::app : std::ios::trunc));
+    std::vector<char> file_buf(1024 * 1024);
+    std::ofstream ofs;
+    ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
+    ofs.open(part_path, std::ios::binary | (appending ? std::ios::app : std::ios::trunc));
     if (!ofs) {
         WinHttpCloseHandle(hRequest);
         WinHttpCloseHandle(hConnect);
@@ -371,7 +491,9 @@ ModelManagerResult http_download_to_file(
         return {ModelManagerError::Io, "failed to open temp file for writing", {}};
     }
 
-    std::vector<char> buf(64 * 1024);
+    std::vector<char> buf(256 * 1024);
+    auto last_report_tp = std::chrono::steady_clock::now();
+    std::uint64_t last_reported = downloaded;
     for (;;) {
         if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
             WinHttpCloseHandle(hRequest);
@@ -384,6 +506,7 @@ ModelManagerResult http_download_to_file(
             WinHttpCloseHandle(hRequest);
             WinHttpCloseHandle(hConnect);
             cleanup_session();
+            out_retryable = true;
             return {ModelManagerError::Network, "WinHttpReadData failed", {}};
         }
         if (read_bytes == 0) break;
@@ -395,18 +518,67 @@ ModelManagerResult http_download_to_file(
             return {ModelManagerError::Io, "disk write failed", {}};
         }
         downloaded += read_bytes;
-        if (on_progress && !on_progress(downloaded, total)) {
-            WinHttpCloseHandle(hRequest);
-            WinHttpCloseHandle(hConnect);
-            cleanup_session();
-            return {ModelManagerError::Cancelled, "download cancelled by progress callback", {}};
+        if (on_progress) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool done = (total > 0 && downloaded >= total);
+            const bool elapsed = (now - last_report_tp) >= std::chrono::milliseconds(100);
+            const bool step = (downloaded >= last_reported + (512ULL * 1024ULL));
+            if (done || elapsed || step) {
+                last_report_tp = now;
+                last_reported = downloaded;
+                if (!on_progress(downloaded, total)) {
+                    WinHttpCloseHandle(hRequest);
+                    WinHttpCloseHandle(hConnect);
+                    cleanup_session();
+                    return {ModelManagerError::Cancelled, "download cancelled by progress callback", {}};
+                }
+            }
         }
     }
+    ofs.flush();
+    if (!ofs) {
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        cleanup_session();
+        return {ModelManagerError::Io, "disk flush failed", {}};
+    }
+    ofs.close();
 
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
     cleanup_session();
     return {ModelManagerError::Ok, "", part_path};
+}
+
+ModelManagerResult http_download_to_file(
+    const std::string & url,
+    const std::filesystem::path & part_path,
+    std::uint64_t resume_from,
+    const std::atomic<bool> * cancel_flag,
+    const DownloadProgressFn & on_progress
+) {
+    constexpr int kMaxAttempts = 3;
+    std::uint64_t offset = resume_from;
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        bool retryable = false;
+        long http_status = 0;
+        auto res = http_download_once(url, part_path, offset, cancel_flag, on_progress, retryable, http_status);
+        if (res.ok() || res.error == ModelManagerError::Cancelled || !retryable || attempt == kMaxAttempts) {
+            return res;
+        }
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(part_path, ec)) {
+            offset = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
+        }
+        const int sleep_ms = 500 * (1 << (attempt - 1));
+        for (int i = 0; i < sleep_ms; i += 50) {
+            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+                return {ModelManagerError::Cancelled, "download cancelled", {}};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+    return {ModelManagerError::Network, "download failed after retries", {}};
 }
 
 #else  // POSIX: dynamic libcurl loader (zero OpenSSL link-time bloat)
@@ -453,34 +625,84 @@ const CurlApi & load_curl() {
 // Stable libcurl option / info numeric constants (from curl.h ABI)
 constexpr int ALF_CURLOPT_WRITEDATA = 10001;
 constexpr int ALF_CURLOPT_URL = 10002;
+constexpr int ALF_CURLOPT_LOW_SPEED_LIMIT = 19;
+constexpr int ALF_CURLOPT_LOW_SPEED_TIME = 20;
 constexpr int ALF_CURLOPT_WRITEFUNCTION = 20011;
+constexpr int ALF_CURLOPT_HEADERFUNCTION = 20079;
+constexpr int ALF_CURLOPT_HEADERDATA = 10029;
 constexpr int ALF_CURLOPT_USERAGENT = 10018;
 constexpr int ALF_CURLOPT_FOLLOWLOCATION = 52;
 constexpr int ALF_CURLOPT_FAILONERROR = 45;
 constexpr int ALF_CURLOPT_NOPROGRESS = 43;
+constexpr int ALF_CURLOPT_NOSIGNAL = 99;
+constexpr int ALF_CURLOPT_BUFFERSIZE = 98;
+constexpr int ALF_CURLOPT_TCP_KEEPALIVE = 213;
 constexpr int ALF_CURLOPT_XFERINFOFUNCTION = 20219;
 constexpr int ALF_CURLOPT_XFERINFODATA = 10057;
 constexpr int ALF_CURLOPT_RESUME_FROM_LARGE = 30116;
 constexpr int ALF_CURLOPT_CONNECTTIMEOUT = 78;
 constexpr int ALF_CURLINFO_RESPONSE_CODE = 0x200002;
-constexpr int ALF_CURLE_ABORTED_BY_CALLBACK = 42;
+constexpr int ALF_CURLE_COULDNT_CONNECT = 7;
+constexpr int ALF_CURLE_PARTIAL_FILE = 18;
+constexpr int ALF_CURLE_OPERATION_TIMEDOUT = 28;
 constexpr int ALF_CURLE_RANGE_ERROR = 33;
+constexpr int ALF_CURLE_ABORTED_BY_CALLBACK = 42;
+constexpr int ALF_CURLE_GOT_NOTHING = 52;
+constexpr int ALF_CURLE_RECV_ERROR = 56;
 
 struct CurlTransferState {
+    std::filesystem::path part_path;
     std::ofstream * ofs = nullptr;
     std::uint64_t resume_offset = 0;
     const std::atomic<bool> * cancel_flag = nullptr;
     const DownloadProgressFn * on_progress = nullptr;
+    bool opened = false;
     bool cancelled = false;
     bool io_error = false;
+    bool saw_200_reset = false;
+    long status_code = 0;
     std::uint64_t last_reported = 0;
+    std::chrono::steady_clock::time_point last_report_tp{};
 };
+
+size_t curl_header_cb(char * ptr, size_t size, size_t nmemb, void * userdata) {
+    auto * st = static_cast<CurlTransferState *>(userdata);
+    const size_t total = size * nmemb;
+    const std::string_view line(ptr, total);
+    if (line.rfind("HTTP/", 0) == 0) {
+        const size_t sp = line.find(' ');
+        if (sp != std::string_view::npos) {
+            st->status_code = std::strtol(line.data() + sp + 1, nullptr, 10);
+            if (st->status_code == 200 && st->resume_offset > 0) {
+                st->saw_200_reset = true;
+            } else if (st->status_code == 206) {
+                st->saw_200_reset = false;
+            }
+        }
+    }
+    return total;
+}
 
 size_t curl_write_cb(char * ptr, size_t size, size_t nmemb, void * userdata) {
     auto * st = static_cast<CurlTransferState *>(userdata);
     if (st->cancel_flag && st->cancel_flag->load(std::memory_order_relaxed)) {
         st->cancelled = true;
         return 0;
+    }
+    if (!st->opened) {
+        const bool truncate = (st->resume_offset == 0) || st->saw_200_reset;
+        if (truncate) {
+            st->resume_offset = 0;
+        }
+        st->ofs->open(
+            st->part_path,
+            std::ios::binary | (truncate ? std::ios::trunc : std::ios::app)
+        );
+        if (!(*st->ofs)) {
+            st->io_error = true;
+            return 0;
+        }
+        st->opened = true;
     }
     const size_t total = size * nmemb;
     st->ofs->write(ptr, static_cast<std::streamsize>(total));
@@ -497,11 +719,16 @@ int curl_xfer_cb(void * clientp, long long dltotal, long long dlnow, long long, 
         st->cancelled = true;
         return 1;
     }
-    if (st->on_progress && *st->on_progress) {
+    if (st->on_progress && *st->on_progress && st->opened) {
         const std::uint64_t cur = st->resume_offset + (dlnow > 0 ? static_cast<std::uint64_t>(dlnow) : 0);
         const std::uint64_t tot = (dltotal > 0) ? (st->resume_offset + static_cast<std::uint64_t>(dltotal)) : 0;
-        if (cur != st->last_reported || (tot > 0 && cur == tot)) {
+        const auto now = std::chrono::steady_clock::now();
+        const bool done = (tot > 0 && cur >= tot);
+        const bool elapsed = (now - st->last_report_tp) >= std::chrono::milliseconds(100);
+        const bool step = (cur >= st->last_reported + (512ULL * 1024ULL));
+        if (done || (cur != st->last_reported && (elapsed || step))) {
             st->last_reported = cur;
+            st->last_report_tp = now;
             if (!(*st->on_progress)(cur, tot)) {
                 st->cancelled = true;
                 return 1;
@@ -509,6 +736,104 @@ int curl_xfer_cb(void * clientp, long long dltotal, long long dlnow, long long, 
         }
     }
     return 0;
+}
+
+bool is_retryable_curl(int rc, long http_code) {
+    if (http_code == 429 || http_code == 500 || http_code == 502 || http_code == 503 || http_code == 504) {
+        return true;
+    }
+    return rc == ALF_CURLE_COULDNT_CONNECT ||
+           rc == ALF_CURLE_PARTIAL_FILE ||
+           rc == ALF_CURLE_OPERATION_TIMEDOUT ||
+           rc == ALF_CURLE_GOT_NOTHING ||
+           rc == ALF_CURLE_RECV_ERROR;
+}
+
+ModelManagerResult http_download_once(
+    const CurlApi & curl,
+    const std::string & url,
+    const std::filesystem::path & part_path,
+    std::uint64_t resume_from,
+    const std::atomic<bool> * cancel_flag,
+    const DownloadProgressFn & on_progress,
+    bool & out_retryable,
+    long & out_http_code
+) {
+    out_retryable = false;
+    out_http_code = 0;
+
+    std::vector<char> file_buf(1024 * 1024);
+    std::ofstream ofs;
+    ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
+
+    CurlHandle * h = curl.easy_init();
+    if (!h) {
+        out_retryable = true;
+        return {ModelManagerError::Network, "curl_easy_init failed", {}};
+    }
+
+    CurlTransferState st;
+    st.part_path = part_path;
+    st.ofs = &ofs;
+    st.resume_offset = resume_from;
+    st.cancel_flag = cancel_flag;
+    st.on_progress = on_progress ? &on_progress : nullptr;
+    st.last_report_tp = std::chrono::steady_clock::now();
+
+    curl.easy_setopt(h, ALF_CURLOPT_URL, url.c_str());
+    curl.easy_setopt(h, ALF_CURLOPT_USERAGENT, "AssistLexFlow/1.1");
+    curl.easy_setopt(h, ALF_CURLOPT_FOLLOWLOCATION, 1L);
+    curl.easy_setopt(h, ALF_CURLOPT_FAILONERROR, 1L);
+    curl.easy_setopt(h, ALF_CURLOPT_NOSIGNAL, 1L);
+    curl.easy_setopt(h, ALF_CURLOPT_TCP_KEEPALIVE, 1L);
+    curl.easy_setopt(h, ALF_CURLOPT_BUFFERSIZE, 512L * 1024L);
+    curl.easy_setopt(h, ALF_CURLOPT_CONNECTTIMEOUT, 20L);
+    curl.easy_setopt(h, ALF_CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl.easy_setopt(h, ALF_CURLOPT_LOW_SPEED_TIME, 30L);
+    curl.easy_setopt(h, ALF_CURLOPT_HEADERFUNCTION, &curl_header_cb);
+    curl.easy_setopt(h, ALF_CURLOPT_HEADERDATA, &st);
+    curl.easy_setopt(h, ALF_CURLOPT_WRITEFUNCTION, &curl_write_cb);
+    curl.easy_setopt(h, ALF_CURLOPT_WRITEDATA, &st);
+    curl.easy_setopt(h, ALF_CURLOPT_NOPROGRESS, 0L);
+    curl.easy_setopt(h, ALF_CURLOPT_XFERINFOFUNCTION, &curl_xfer_cb);
+    curl.easy_setopt(h, ALF_CURLOPT_XFERINFODATA, &st);
+    if (resume_from > 0) {
+        curl.easy_setopt(h, ALF_CURLOPT_RESUME_FROM_LARGE, static_cast<long long>(resume_from));
+    }
+
+    const int rc = curl.easy_perform(h);
+    long http_code = 0;
+    curl.easy_getinfo(h, ALF_CURLINFO_RESPONSE_CODE, &http_code);
+    out_http_code = http_code;
+    curl.easy_cleanup(h);
+    if (ofs.is_open()) {
+        ofs.flush();
+        if (!ofs) st.io_error = true;
+        ofs.close();
+    }
+
+    if (st.cancelled || rc == ALF_CURLE_ABORTED_BY_CALLBACK) {
+        return {ModelManagerError::Cancelled, "download cancelled", {}};
+    }
+    if (st.io_error) {
+        return {ModelManagerError::Io, "failed while writing downloaded bytes", {}};
+    }
+    if ((rc == ALF_CURLE_RANGE_ERROR || http_code == 416) && resume_from > 0) {
+        return {ModelManagerError::Ok, "", part_path};
+    }
+    if (rc != 0) {
+        out_retryable = is_retryable_curl(rc, http_code);
+        std::string msg = "download failed";
+        if (curl.easy_strerror) {
+            msg += ": ";
+            msg += curl.easy_strerror(rc);
+        }
+        if (http_code > 0) {
+            msg += " (HTTP " + std::to_string(http_code) + ")";
+        }
+        return {ModelManagerError::Network, msg, {}};
+    }
+    return {ModelManagerError::Ok, "", part_path};
 }
 
 ModelManagerResult http_download_to_file(
@@ -523,63 +848,28 @@ ModelManagerResult http_download_to_file(
         return {ModelManagerError::Unsupported, "system libcurl is not available", {}};
     }
 
-    std::ofstream ofs(part_path, std::ios::binary | (resume_from > 0 ? std::ios::app : std::ios::trunc));
-    if (!ofs) {
-        return {ModelManagerError::Io, "failed to open temporary download file", {}};
-    }
-
-    CurlHandle * h = curl.easy_init();
-    if (!h) {
-        return {ModelManagerError::Network, "curl_easy_init failed", {}};
-    }
-
-    CurlTransferState st;
-    st.ofs = &ofs;
-    st.resume_offset = resume_from;
-    st.cancel_flag = cancel_flag;
-    st.on_progress = on_progress ? &on_progress : nullptr;
-
-    curl.easy_setopt(h, ALF_CURLOPT_URL, url.c_str());
-    curl.easy_setopt(h, ALF_CURLOPT_USERAGENT, "AssistLexFlow/1.1");
-    curl.easy_setopt(h, ALF_CURLOPT_FOLLOWLOCATION, 1L);
-    curl.easy_setopt(h, ALF_CURLOPT_FAILONERROR, 1L);
-    curl.easy_setopt(h, ALF_CURLOPT_CONNECTTIMEOUT, 30L);
-    curl.easy_setopt(h, ALF_CURLOPT_WRITEFUNCTION, &curl_write_cb);
-    curl.easy_setopt(h, ALF_CURLOPT_WRITEDATA, &st);
-    curl.easy_setopt(h, ALF_CURLOPT_NOPROGRESS, 0L);
-    curl.easy_setopt(h, ALF_CURLOPT_XFERINFOFUNCTION, &curl_xfer_cb);
-    curl.easy_setopt(h, ALF_CURLOPT_XFERINFODATA, &st);
-    if (resume_from > 0) {
-        curl.easy_setopt(h, ALF_CURLOPT_RESUME_FROM_LARGE, static_cast<long long>(resume_from));
-    }
-
-    const int rc = curl.easy_perform(h);
-    long http_code = 0;
-    curl.easy_getinfo(h, ALF_CURLINFO_RESPONSE_CODE, &http_code);
-    curl.easy_cleanup(h);
-    ofs.close();
-
-    if (st.cancelled || rc == ALF_CURLE_ABORTED_BY_CALLBACK) {
-        return {ModelManagerError::Cancelled, "download cancelled", {}};
-    }
-    if (st.io_error) {
-        return {ModelManagerError::Io, "failed while writing downloaded bytes", {}};
-    }
-    if (rc == ALF_CURLE_RANGE_ERROR && resume_from > 0) {
-        return {ModelManagerError::Ok, "", part_path};
-    }
-    if (rc != 0) {
-        std::string msg = "download failed";
-        if (curl.easy_strerror) {
-            msg += ": ";
-            msg += curl.easy_strerror(rc);
+    constexpr int kMaxAttempts = 3;
+    std::uint64_t offset = resume_from;
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        bool retryable = false;
+        long http_code = 0;
+        auto res = http_download_once(curl, url, part_path, offset, cancel_flag, on_progress, retryable, http_code);
+        if (res.ok() || res.error == ModelManagerError::Cancelled || !retryable || attempt == kMaxAttempts) {
+            return res;
         }
-        if (http_code > 0) {
-            msg += " (HTTP " + std::to_string(http_code) + ")";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(part_path, ec)) {
+            offset = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
         }
-        return {ModelManagerError::Network, msg, {}};
+        const int sleep_ms = 500 * (1 << (attempt - 1));
+        for (int i = 0; i < sleep_ms; i += 50) {
+            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+                return {ModelManagerError::Cancelled, "download cancelled", {}};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
     }
-    return {ModelManagerError::Ok, "", part_path};
+    return {ModelManagerError::Network, "download failed after retries", {}};
 }
 
 #endif  // _WIN32
@@ -604,30 +894,39 @@ std::string load_catalog_json() {
 #endif
 }
 
-std::filesystem::path default_model_cache_dir() {
+std::filesystem::path default_cache_root() {
     if (const char * env = std::getenv("ASSISTLEXFLOW_CACHE_DIR"); env && env[0]) {
         return std::filesystem::path(env);
     }
 #if defined(_WIN32)
     if (const char * local = std::getenv("LOCALAPPDATA"); local && local[0]) {
-        return std::filesystem::path(local) / "assistlexflow" / "models";
+        return std::filesystem::path(local) / "assistlexflow";
     }
     if (const char * home = std::getenv("USERPROFILE"); home && home[0]) {
-        return std::filesystem::path(home) / ".cache" / "assistlexflow" / "models";
+        return std::filesystem::path(home) / ".cache" / "assistlexflow";
     }
 #elif defined(__APPLE__)
     if (const char * home = std::getenv("HOME"); home && home[0]) {
-        return std::filesystem::path(home) / "Library" / "Caches" / "assistlexflow" / "models";
+        return std::filesystem::path(home) / "Library" / "Caches" / "assistlexflow";
     }
 #else
     if (const char * xdg = std::getenv("XDG_CACHE_HOME"); xdg && xdg[0]) {
-        return std::filesystem::path(xdg) / "assistlexflow" / "models";
+        return std::filesystem::path(xdg) / "assistlexflow";
     }
     if (const char * home = std::getenv("HOME"); home && home[0]) {
-        return std::filesystem::path(home) / ".cache" / "assistlexflow" / "models";
+        return std::filesystem::path(home) / ".cache" / "assistlexflow";
     }
 #endif
-    return std::filesystem::temp_directory_path() / "assistlexflow" / "models";
+    return std::filesystem::temp_directory_path() / "assistlexflow";
+}
+
+std::filesystem::path default_model_cache_dir() {
+    return default_cache_root() / "models";
+}
+
+std::filesystem::path default_runtime_dir(std::string_view version) {
+    const std::string ver = version.empty() ? std::string("1.1.0-beta") : std::string(version);
+    return default_cache_root() / "runtime" / safe_segment(ver);
 }
 
 std::optional<CatalogEntry> find_catalog_entry(
@@ -703,7 +1002,8 @@ ModelManagerResult resolve_cached_model(
     std::string_view kind,
     std::string_view name_or_family,
     std::string_view quant,
-    const std::filesystem::path & cache_dir
+    const std::filesystem::path & cache_dir,
+    bool verify
 ) {
     if (name_or_family.empty()) {
         return {ModelManagerError::InvalidArg, "model name/family must not be empty", {}};
@@ -715,15 +1015,20 @@ ModelManagerResult resolve_cached_model(
     const auto root = resolve_cache_root(cache_dir);
     const auto dest = safe_model_dest(root, *entry);
     std::error_code ec;
-    for (const auto & cand : {root / std::filesystem::path(entry->filename).filename(), dest}) {
-        if (std::filesystem::is_regular_file(cand, ec)) {
-            if (!entry->sha256.empty() && !verify_file_sha256(cand, entry->sha256)) {
-                return {ModelManagerError::Checksum, "cached model SHA-256 mismatch: " + cand.string(), {}};
-            }
-            return {ModelManagerError::Ok, "", cand};
-        }
+    if (!std::filesystem::is_regular_file(dest, ec)) {
+        return {ModelManagerError::NotFound, "model not present in local cache", {}};
     }
-    return {ModelManagerError::NotFound, "model not present in local cache", {}};
+    if (!entry->sha256.empty()) {
+        if (!verify && verified_sidecar_matches(dest, entry->sha256)) {
+            return {ModelManagerError::Ok, "", dest};
+        }
+        if (!verify_file_sha256(dest, entry->sha256)) {
+            remove_verified_sidecar(dest);
+            return {ModelManagerError::Checksum, "cached model SHA-256 mismatch: " + dest.string(), {}};
+        }
+        write_verified_sidecar(dest, entry->sha256);
+    }
+    return {ModelManagerError::Ok, "", dest};
 }
 
 ModelManagerResult download_model(
@@ -763,18 +1068,32 @@ ModelManagerResult download_model(
     const auto lock_path = std::filesystem::path(dest.string() + ".lock");
     FileLock guard(lock_path);
 
-    // Re-check cache after acquiring lock
+    // Re-check cache after acquiring lock (use sidecar fast path)
     if (std::filesystem::is_regular_file(dest, ec)) {
-        if (entry->sha256.empty() || verify_file_sha256(dest, entry->sha256)) {
+        if (entry->sha256.empty() || verified_sidecar_matches(dest, entry->sha256)) {
             return {ModelManagerError::Ok, "", dest};
         }
+        if (verify_file_sha256(dest, entry->sha256)) {
+            write_verified_sidecar(dest, entry->sha256);
+            return {ModelManagerError::Ok, "", dest};
+        }
+        remove_verified_sidecar(dest);
         std::filesystem::remove(dest, ec);
     }
 
     const auto part_path = std::filesystem::path(dest.string() + ".part");
     std::uint64_t resume_from = 0;
     if (std::filesystem::is_regular_file(part_path, ec)) {
-        resume_from = std::filesystem::file_size(part_path, ec);
+        resume_from = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
+    }
+
+    if (entry->download_size_mb > 0.0) {
+        const std::uint64_t est_bytes = static_cast<std::uint64_t>(entry->download_size_mb * 1024.0 * 1024.0);
+        const std::uint64_t needed = (est_bytes > resume_from) ? (est_bytes - resume_from) : 0;
+        std::string space_err;
+        if (!check_free_space(dest.parent_path(), needed, space_err)) {
+            return {ModelManagerError::Io, space_err, {}};
+        }
     }
 
     auto dl_res = http_download_to_file(entry->url, part_path, resume_from, cancel_flag, on_progress);
@@ -799,6 +1118,9 @@ ModelManagerResult download_model(
             return {ModelManagerError::Io, "failed to move verified model into cache: " + ec.message(), {}};
         }
     }
+    if (!entry->sha256.empty()) {
+        write_verified_sidecar(dest, entry->sha256);
+    }
     return {ModelManagerError::Ok, "", dest};
 #endif
 }
@@ -817,11 +1139,10 @@ ModelManagerResult delete_cached_model(
     const auto dest = safe_model_dest(root, *entry);
     std::error_code ec;
     bool removed = false;
-    for (const auto & cand : {dest, root / std::filesystem::path(entry->filename).filename()}) {
-        if (std::filesystem::exists(cand, ec)) {
-            removed |= std::filesystem::remove(cand, ec);
-        }
+    if (std::filesystem::exists(dest, ec)) {
+        removed |= std::filesystem::remove(dest, ec);
     }
+    remove_verified_sidecar(dest);
     const auto part_path = std::filesystem::path(dest.string() + ".part");
     if (std::filesystem::exists(part_path, ec)) {
         removed |= std::filesystem::remove(part_path, ec);
@@ -830,6 +1151,107 @@ ModelManagerResult delete_cached_model(
         return {ModelManagerError::NotFound, "cached model not found", {}};
     }
     return {ModelManagerError::Ok, "", dest};
+}
+
+ModelManagerResult ensure_llama_server_runtime(
+    std::string_view version,
+    const std::filesystem::path & cache_dir,
+    const std::atomic<bool> * cancel_flag,
+    const DownloadProgressFn & on_progress
+) {
+#ifndef ALF_ENABLE_MODEL_DOWNLOAD
+    (void)version; (void)cache_dir; (void)cancel_flag; (void)on_progress;
+    return {ModelManagerError::Unsupported, "built with ALF_ENABLE_MODEL_DOWNLOAD=OFF", {}};
+#else
+    if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+        return {ModelManagerError::Cancelled, "runtime download cancelled", {}};
+    }
+    const std::string ver = version.empty() ? std::string("1.1.0-beta") : std::string(version);
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+    const std::string pkg = "assistlexflow-win32-x64";
+    const std::string bin_name = "llama-server.exe";
+#elif defined(__linux__) && defined(__x86_64__)
+    const std::string pkg = "assistlexflow-linux-x64";
+    const std::string bin_name = "llama-server";
+#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    const std::string pkg = "assistlexflow-darwin-arm64";
+    const std::string bin_name = "llama-server";
+#else
+    return {ModelManagerError::Unsupported, "no prebuilt llama-server runtime is published for this platform", {}};
+#endif
+    const std::filesystem::path dest = cache_dir.empty()
+        ? default_runtime_dir(ver)
+        : (cache_dir / "runtime" / safe_segment(ver));
+    const std::filesystem::path final_bin = dest / "bin" / bin_name;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(final_bin, ec)) {
+        return {ModelManagerError::Ok, "", final_bin};
+    }
+
+    const std::filesystem::path parent = dest.parent_path();
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+        return {ModelManagerError::Io, "failed to create runtime cache dir: " + ec.message(), {}};
+    }
+    FileLock guard(parent / (safe_segment(ver) + ".lock"));
+    if (std::filesystem::is_regular_file(final_bin, ec)) {
+        return {ModelManagerError::Ok, "", final_bin};
+    }
+
+    const std::filesystem::path staging = parent / (safe_segment(ver) + ".tmp");
+    std::filesystem::remove_all(staging, ec);
+    ec.clear();
+    std::filesystem::create_directories(staging, ec);
+    if (ec) {
+        return {ModelManagerError::Io, "failed to create runtime staging dir: " + ec.message(), {}};
+    }
+    const std::filesystem::path archive = staging / "runtime.tgz.part";
+    const std::string url = "https://registry.npmjs.org/@tahsincr/" + pkg + "/-/" + pkg + "-" + ver + ".tgz";
+
+    auto dl = http_download_to_file(url, archive, 0, cancel_flag, on_progress);
+    if (!dl.ok()) {
+        std::filesystem::remove_all(staging, ec);
+        return dl;
+    }
+
+#if defined(_WIN32)
+    const std::string cmd = "tar.exe -xzf \"" + archive.string() + "\" -C \"" + staging.string() +
+                            "\" --strip-components=1 package/bin";
+#else
+    const std::string cmd = "tar -xzf '" + archive.string() + "' -C '" + staging.string() +
+                            "' --strip-components=1 package/bin package/lib";
+#endif
+    const int tar_rc = std::system(cmd.c_str());
+    std::filesystem::remove(archive, ec);
+    if (tar_rc != 0) {
+        std::filesystem::remove_all(staging, ec);
+        return {ModelManagerError::Io, "failed to extract llama-server runtime archive", {}};
+    }
+
+    const std::filesystem::path staged_bin = staging / "bin" / bin_name;
+    if (!std::filesystem::is_regular_file(staged_bin, ec)) {
+        std::filesystem::remove_all(staging, ec);
+        return {ModelManagerError::NotFound, "llama-server binary missing from downloaded runtime archive", {}};
+    }
+#ifndef _WIN32
+    std::filesystem::permissions(
+        staged_bin,
+        std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec,
+        std::filesystem::perm_options::add,
+        ec
+    );
+#endif
+    if (std::filesystem::exists(dest, ec)) {
+        std::filesystem::remove_all(dest, ec);
+        ec.clear();
+    }
+    std::filesystem::rename(staging, dest, ec);
+    if (ec) {
+        std::filesystem::remove_all(staging, ec);
+        return {ModelManagerError::Io, "failed to finalize runtime cache dir: " + ec.message(), {}};
+    }
+    return {ModelManagerError::Ok, "", final_bin};
+#endif
 }
 
 }  // namespace assistlexflow

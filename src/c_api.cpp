@@ -757,6 +757,20 @@ alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len) {
     }
 }
 
+alf_status_t alf_model_default_cache_root(char * out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const std::string dir = assistlexflow::default_cache_root().string();
+    if (dir.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_buf, out_cap, dir);
+    return ALF_OK;
+}
+
 alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) {
         set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
@@ -771,11 +785,65 @@ alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap) {
     return ALF_OK;
 }
 
+alf_status_t alf_runtime_default_dir(const char * version, char * out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const std::string dir = assistlexflow::default_runtime_dir(version ? version : "").string();
+    if (dir.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_buf, out_cap, dir);
+    return ALF_OK;
+}
+
+alf_status_t alf_runtime_ensure_server(
+    const char * version,
+    const char * cache_dir,
+    alf_cancel_token_t * cancel_token,
+    alf_download_progress_cb_t on_progress,
+    void * user_data,
+    char * out_path,
+    size_t out_cap
+) {
+    if (!out_path || out_cap == 0) {
+        set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    assistlexflow::DownloadProgressFn prog;
+    if (on_progress) {
+        prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
+            return on_progress(dl, total, user_data) == 0;
+        };
+    }
+    const auto res = assistlexflow::ensure_llama_server_runtime(
+        version ? version : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+        cancel_token ? &cancel_token->cancelled : nullptr,
+        prog
+    );
+    if (!res.ok()) {
+        const alf_status_t code = map_mm_error(res.error);
+        set_error(res.message.c_str(), code);
+        return code;
+    }
+    const std::string p = res.path.string();
+    if (p.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    copy_cstr(out_path, out_cap, p);
+    return ALF_OK;
+}
+
 alf_status_t alf_model_resolve_cached(
     const char * kind,
     const char * name_or_family,
     const char * quant,
     const char * cache_dir,
+    int verify,
     char * out_path,
     size_t out_cap
 ) {
@@ -787,7 +855,8 @@ alf_status_t alf_model_resolve_cached(
         kind ? kind : "",
         name_or_family,
         quant ? quant : "",
-        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{}
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+        verify != 0
     );
     if (!res.ok()) {
         const alf_status_t code = map_mm_error(res.error);

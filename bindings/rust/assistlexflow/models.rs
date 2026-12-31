@@ -57,10 +57,95 @@ pub fn catalog_json() -> Result<String> {
     Ok(out)
 }
 
+pub fn default_cache_root() -> Result<PathBuf> {
+    let mut buf = vec![0u8; 1024];
+    check_status(unsafe {
+        sys::alf_model_default_cache_root(buf.as_mut_ptr() as *mut _, buf.len())
+    })?;
+    let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(PathBuf::from(s))
+}
+
 pub fn default_cache_dir() -> Result<PathBuf> {
     let mut buf = vec![0u8; 1024];
     check_status(unsafe {
         sys::alf_model_default_cache_dir(buf.as_mut_ptr() as *mut _, buf.len())
+    })?;
+    let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(PathBuf::from(s))
+}
+
+pub fn default_runtime_dir(version: Option<&str>) -> Result<PathBuf> {
+    let c_ver = match version {
+        Some(v) => Some(CString::new(v).map_err(|_| Error::InvalidArg("NUL in version".into()))?),
+        None => None,
+    };
+    let mut buf = vec![0u8; 1024];
+    check_status(unsafe {
+        sys::alf_runtime_default_dir(
+            c_ver.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            buf.as_mut_ptr() as *mut _,
+            buf.len(),
+        )
+    })?;
+    let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(PathBuf::from(s))
+}
+
+pub fn ensure_llama_server<F>(
+    version: Option<&str>,
+    cache_dir: Option<&Path>,
+    cancel: Option<&CancelToken>,
+    mut on_progress: Option<F>,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, u64) -> bool,
+{
+    extern "C" fn trampoline<F: FnMut(u64, u64) -> bool>(
+        downloaded: u64,
+        total: u64,
+        user_data: *mut c_void,
+    ) -> c_int {
+        if user_data.is_null() {
+            return 0;
+        }
+        let cb = unsafe { &mut *(user_data as *mut F) };
+        if cb(downloaded, total) { 0 } else { 1 }
+    }
+
+    let c_ver = match version {
+        Some(v) => Some(CString::new(v).map_err(|_| Error::InvalidArg("NUL in version".into()))?),
+        None => None,
+    };
+    let c_dir = match cache_dir {
+        Some(p) => Some(
+            CString::new(p.to_string_lossy().as_ref())
+                .map_err(|_| Error::InvalidArg("NUL in cache_dir".into()))?,
+        ),
+        None => None,
+    };
+    let (cb_fn, cb_data): (sys::alf_download_progress_cb_t, *mut c_void) =
+        match on_progress.as_mut() {
+            Some(f) => (Some(trampoline::<F>), f as *mut F as *mut c_void),
+            None => (None, std::ptr::null_mut()),
+        };
+    let mut buf = vec![0u8; 2048];
+    check_status(unsafe {
+        sys::alf_runtime_ensure_server(
+            c_ver.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_dir.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            cancel.map_or(std::ptr::null_mut(), CancelToken::as_raw),
+            cb_fn,
+            cb_data,
+            buf.as_mut_ptr() as *mut _,
+            buf.len(),
+        )
     })?;
     let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
         .to_string_lossy()
@@ -105,6 +190,16 @@ impl ModelManager {
         name_or_family: &str,
         quant: &str,
     ) -> Result<PathBuf> {
+        self.resolve_cached_with_verify(kind, name_or_family, quant, false)
+    }
+
+    pub fn resolve_cached_with_verify(
+        &self,
+        kind: &str,
+        name_or_family: &str,
+        quant: &str,
+        verify: bool,
+    ) -> Result<PathBuf> {
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name =
             CString::new(name_or_family).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
@@ -123,6 +218,7 @@ impl ModelManager {
                 c_name.as_ptr(),
                 c_quant.as_ptr(),
                 c_dir.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                if verify { 1 } else { 0 },
                 buf.as_mut_ptr() as *mut _,
                 buf.len(),
             )

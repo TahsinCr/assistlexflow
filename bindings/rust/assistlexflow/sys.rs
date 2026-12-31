@@ -291,12 +291,28 @@ extern "C" {
     pub fn alf_cancel_token_free(token: *mut alf_cancel_token_t);
 
     pub fn alf_catalog_get_json(out_json: *mut *mut c_char, out_len: *mut usize) -> alf_status_t;
+    pub fn alf_model_default_cache_root(out_buf: *mut c_char, out_cap: usize) -> alf_status_t;
     pub fn alf_model_default_cache_dir(out_buf: *mut c_char, out_cap: usize) -> alf_status_t;
+    pub fn alf_runtime_default_dir(
+        version: *const c_char,
+        out_buf: *mut c_char,
+        out_cap: usize,
+    ) -> alf_status_t;
+    pub fn alf_runtime_ensure_server(
+        version: *const c_char,
+        cache_dir: *const c_char,
+        cancel_token: *mut alf_cancel_token_t,
+        on_progress: alf_download_progress_cb_t,
+        user_data: *mut c_void,
+        out_path: *mut c_char,
+        out_cap: usize,
+    ) -> alf_status_t;
     pub fn alf_model_resolve_cached(
         kind: *const c_char,
         name_or_family: *const c_char,
         quant: *const c_char,
         cache_dir: *const c_char,
+        verify: c_int,
         out_path: *mut c_char,
         out_cap: usize,
     ) -> alf_status_t;

@@ -1,4 +1,5 @@
 #include "assistlexflow/local_server.hpp"
+#include "assistlexflow/model_manager.hpp"
 
 #include "assistlexflow/client.hpp"
 #include "assistlexflow/system.hpp"
@@ -169,6 +170,14 @@ std::filesystem::path LocalServerConfig::resolve_server_binary() const {
         std::error_code ec;
         if (std::filesystem::is_regular_file(candidate, ec)) {
             return std::filesystem::weakly_canonical(candidate, ec);
+        }
+    }
+
+    {
+        std::error_code ec;
+        const auto rt_bin = default_runtime_dir() / "bin" / bin_name;
+        if (std::filesystem::is_regular_file(rt_bin, ec)) {
+            return std::filesystem::weakly_canonical(rt_bin, ec);
         }
     }
 

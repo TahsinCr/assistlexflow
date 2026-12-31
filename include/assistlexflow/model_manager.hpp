@@ -49,7 +49,9 @@ struct ModelManagerResult {
 using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uint64_t total)>;
 
 [[nodiscard]] std::string load_catalog_json();
+[[nodiscard]] std::filesystem::path default_cache_root();
 [[nodiscard]] std::filesystem::path default_model_cache_dir();
+[[nodiscard]] std::filesystem::path default_runtime_dir(std::string_view version = {});
 
 [[nodiscard]] std::optional<CatalogEntry> find_catalog_entry(
     std::string_view kind,
@@ -67,7 +69,8 @@ using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uin
     std::string_view kind,
     std::string_view name_or_family,
     std::string_view quant,
-    const std::filesystem::path & cache_dir = {}
+    const std::filesystem::path & cache_dir = {},
+    bool verify = false
 );
 
 [[nodiscard]] ModelManagerResult download_model(
@@ -84,6 +87,13 @@ using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uin
     std::string_view name_or_family,
     std::string_view quant,
     const std::filesystem::path & cache_dir = {}
+);
+
+[[nodiscard]] ModelManagerResult ensure_llama_server_runtime(
+    std::string_view version = {},
+    const std::filesystem::path & cache_dir = {},
+    const std::atomic<bool> * cancel_flag = nullptr,
+    const DownloadProgressFn & on_progress = {}
 );
 
 }  // namespace assistlexflow
