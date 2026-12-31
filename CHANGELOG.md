@@ -17,6 +17,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Replaced `std::system()` tar invocation in `ensure_llama_server_runtime()` with direct `CreateProcessW` (`CREATE_NO_WINDOW`) on Windows and `fork`/`execvp` on POSIX (eliminating shell-escaping bugs and Windows console flicker), and fixed `WINHTTP_QUERY_CONTENT_LENGTH` buffer size to `sizeof(cl_buf)` in WinHTTP downloads.
 - Fixed `plan_server_config()` (`src/system.cpp`) to inspect sibling dynamic GGML plugins (`libggml-{cuda,vulkan,metal,cpu}` / DLL / dylib) next to `cfg.server` before choosing `CUDA0`/`Vulkan0`, preventing crashes when a CUDA host runs a bundled Vulkan/CPU `llama-server`.
 
 ## [1.1.0-beta] - 2026-12-22

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #  include <dlfcn.h>
 #  include <fcntl.h>
 #  include <sys/file.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -471,8 +473,8 @@ ModelManagerResult http_download_once(
 
     const bool appending = (resume_from > 0 && status_code == 206);
     std::uint64_t content_len = 0;
-    DWORD cl_buf_size = 64;
     wchar_t cl_buf[64]{};
+    DWORD cl_buf_size = sizeof(cl_buf);
     if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH,
                             WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_buf_size, WINHTTP_NO_HEADER_INDEX)) {
         content_len = std::wcstoull(cl_buf, nullptr, 10);
@@ -1153,6 +1155,87 @@ ModelManagerResult delete_cached_model(
     return {ModelManagerError::Ok, "", dest};
 }
 
+bool extract_tar_gz(
+    const std::filesystem::path & archive,
+    const std::filesystem::path & staging,
+    std::string & err_msg
+) {
+#if defined(_WIN32)
+    std::wstring cmd =
+        L"tar.exe -xzf \"" + archive.wstring() + L"\" -C \"" + staging.wstring() +
+        L"\" --strip-components=1 package/bin";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(
+            nullptr,
+            cmd.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW,
+            nullptr,
+            nullptr,
+            &si,
+            &pi)) {
+        err_msg = "failed to execute tar.exe to extract llama-server runtime archive";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (exit_code != 0) {
+        err_msg = "tar.exe failed to extract llama-server runtime archive (exit " +
+                  std::to_string(exit_code) + ")";
+        return false;
+    }
+    return true;
+#else
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        err_msg = "fork failed while executing tar";
+        return false;
+    }
+    if (pid == 0) {
+        const int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::close(devnull);
+        }
+        const std::string arch_s = archive.string();
+        const std::string stage_s = staging.string();
+        char * const argv[] = {
+            const_cast<char *>("tar"),
+            const_cast<char *>("-xzf"),
+            const_cast<char *>(arch_s.c_str()),
+            const_cast<char *>("-C"),
+            const_cast<char *>(stage_s.c_str()),
+            const_cast<char *>("--strip-components=1"),
+            const_cast<char *>("package/bin"),
+            const_cast<char *>("package/lib"),
+            nullptr,
+        };
+        ::execvp("tar", argv);
+        ::_exit(127);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            err_msg = "waitpid failed while waiting for tar";
+            return false;
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        err_msg = "failed to extract llama-server runtime archive";
+        return false;
+    }
+    return true;
+#endif
+}
+
 ModelManagerResult ensure_llama_server_runtime(
     std::string_view version,
     const std::filesystem::path & cache_dir,
@@ -1214,18 +1297,12 @@ ModelManagerResult ensure_llama_server_runtime(
         return dl;
     }
 
-#if defined(_WIN32)
-    const std::string cmd = "tar.exe -xzf \"" + archive.string() + "\" -C \"" + staging.string() +
-                            "\" --strip-components=1 package/bin";
-#else
-    const std::string cmd = "tar -xzf '" + archive.string() + "' -C '" + staging.string() +
-                            "' --strip-components=1 package/bin package/lib";
-#endif
-    const int tar_rc = std::system(cmd.c_str());
+    std::string tar_err;
+    const bool extracted = extract_tar_gz(archive, staging, tar_err);
     std::filesystem::remove(archive, ec);
-    if (tar_rc != 0) {
+    if (!extracted) {
         std::filesystem::remove_all(staging, ec);
-        return {ModelManagerError::Io, "failed to extract llama-server runtime archive", {}};
+        return {ModelManagerError::Io, tar_err, {}};
     }
 
     const std::filesystem::path staged_bin = staging / "bin" / bin_name;
