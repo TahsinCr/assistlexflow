@@ -19,6 +19,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Hardened `src/http_downloader.cpp` and `src/http_downloader_apple.mm`: discard `3xx` redirect bodies cleanly instead of aborting/corrupting `.part`, validate `Content-Range` start offsets on `206 Partial Content`, delete sparse preallocated `.part` and force offset `0` when falling back from parallel to single-stream (preventing stale-file `416` silent corruption), avoid redundant `Range` probes after `401`/`404`/`410`, and track `active_download_count()` plus disk-space/retry handling on iOS `NSURLSession`.
+- Fixed `inspect_bundled_backends()` (`src/system.cpp`) to scan both `bin/` and `../lib/` for shared GGML plugins (including macOS `.dylib` and multi-ISA `ggml-cpu-*` variants) instead of matching only fixed filenames.
+- Guarded all `alf_model_*` and `alf_runtime_*` `extern "C"` entrypoints (`src/c_api.cpp`) with `try/catch` and non-throwing `std::filesystem::is_regular_file(..., ec)` so filesystem or allocation errors never abort across the C ABI boundary.
 - Replaced `std::system()` tar invocation in `ensure_llama_server_runtime()` with direct `CreateProcessW` (`CREATE_NO_WINDOW`) on Windows and `fork`/`execvp` on POSIX (eliminating shell-escaping bugs and Windows console flicker), and fixed `WINHTTP_QUERY_CONTENT_LENGTH` buffer size to `sizeof(cl_buf)` in WinHTTP downloads.
 - Fixed `plan_server_config()` (`src/system.cpp`) to inspect sibling dynamic GGML plugins (`libggml-{cuda,vulkan,metal,cpu}` / DLL / dylib) next to `cfg.server` before choosing `CUDA0`/`Vulkan0`, preventing crashes when a CUDA host runs a bundled Vulkan/CPU `llama-server`.
 

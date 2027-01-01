@@ -235,14 +235,16 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(planned.device.has_value() && *planned.device == "Vulkan2", "backend/device_index not honored");
     check(planned.n_gpu_layers.has_value() && *planned.n_gpu_layers == "auto", "max_vram_mb should trigger auto offload");
 
-    // 8. Bundled GGML plugin inspection prevents picking CUDA0 when only Vulkan+CPU plugins exist.
+    // 8. Bundled GGML plugin inspection handles multi-ISA & ../lib layouts and avoids absent CUDA plugin.
     {
         auto bin_dir = tmp / "fake_rt" / "bin";
+        auto lib_dir = tmp / "fake_rt" / "lib";
         std::filesystem::create_directories(bin_dir);
+        std::filesystem::create_directories(lib_dir);
         auto srv = bin_dir / "llama-server";
         { std::ofstream(srv) << ""; }
-        { std::ofstream(bin_dir / "libggml-cpu.so") << ""; }
-        { std::ofstream(bin_dir / "libggml-vulkan.so") << ""; }
+        { std::ofstream(bin_dir / "libggml-cpu-haswell.so") << ""; }
+        { std::ofstream(lib_dir / "libggml-vulkan.so.0") << ""; }
         assistlexflow::HardwareProfile h;
         h.cuda_available = true;
         h.vulkan_available = true;
@@ -254,7 +256,7 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
         sc.backend = assistlexflow::ServerBackendMode::Auto;
         auto pl = assistlexflow::plan_server_config(h, sc, 1024ULL * 1024ULL * 1024ULL);
         check(pl.device.has_value() && *pl.device == "Vulkan0",
-              "plan_server_config must prefer bundled Vulkan plugin over absent CUDA plugin");
+              "plan_server_config must detect multi-ISA/lib plugins and prefer bundled Vulkan over absent CUDA");
     }
 
     std::error_code ec;
@@ -328,10 +330,12 @@ ALF_TEST(http_downloader_parallel_resume_fallback_and_scaling) {
                 return true;
             });
     });
-    // Redirect + transient 503 retry recovery
+    // Redirect with HTML body + transient 503 retry recovery
     std::atomic<int> flaky_hits{0};
     svr.Get("/redir.gguf", [](const httplib::Request &, httplib::Response & res) {
-        res.set_redirect("/flaky.gguf", 302);
+        res.status = 302;
+        res.set_header("Location", "/flaky.gguf");
+        res.set_content("<html><body>Moved to /flaky.gguf</body></html>", "text/html");
     });
     svr.Get("/flaky.gguf", [&](const httplib::Request & req, httplib::Response & res) {
         if (req.method == "GET" && req.has_header("Range") &&

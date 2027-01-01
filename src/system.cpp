@@ -209,16 +209,27 @@ BundledBackends inspect_bundled_backends(const std::optional<std::filesystem::pa
     const auto dir = server_path->parent_path();
     if (dir.empty()) return out;
     std::error_code ec;
-    auto has_any = [&](std::initializer_list<const char *> names) {
-        for (const char * n : names) {
-            if (std::filesystem::is_regular_file(dir / n, ec)) return true;
+    const std::filesystem::path search_dirs[] = {dir, dir.parent_path() / "lib"};
+    for (const auto & d : search_dirs) {
+        if (d.empty() || !std::filesystem::is_directory(d, ec)) continue;
+        for (const auto & entry : std::filesystem::directory_iterator(d, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec) && !entry.is_symlink(ec)) continue;
+            std::string name = entry.path().filename().string();
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            const bool is_shared =
+                name.find(".so") != std::string::npos ||
+                name.find(".dylib") != std::string::npos ||
+                name.find(".dll") != std::string::npos;
+            if (!is_shared) continue;
+            if (name.find("ggml-cuda") != std::string::npos) out.cuda = true;
+            if (name.find("ggml-metal") != std::string::npos) out.metal = true;
+            if (name.find("ggml-vulkan") != std::string::npos) out.vulkan = true;
+            if (name.find("ggml-cpu") != std::string::npos) out.cpu = true;
         }
-        return false;
-    };
-    out.cuda = has_any({"libggml-cuda.so", "ggml-cuda.dll", "libggml-cuda.dll"});
-    out.metal = has_any({"libggml-metal.dylib", "ggml-metal.dylib", "libggml-metal.so"});
-    out.vulkan = has_any({"libggml-vulkan.so", "ggml-vulkan.dll", "libggml-vulkan.dll"});
-    out.cpu = has_any({"libggml-cpu.so", "ggml-cpu.dll", "libggml-cpu.dll"});
+    }
     out.has_dynamic_plugins = out.cuda || out.metal || out.vulkan || out.cpu;
     return out;
 }
