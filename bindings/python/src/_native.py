@@ -22,7 +22,7 @@ from ctypes import (
 from ctypes.util import find_library
 from pathlib import Path
 
-EXPECTED_ABI_VERSION = (1 << 16) | (1 << 8) | 0
+EXPECTED_ABI_VERSION = (1 << 16) | (1 << 8) | 1
 _DLL_DIR_HANDLES: list[object] = []
 
 

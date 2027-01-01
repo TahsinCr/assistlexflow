@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-__version__ = "1.1.0b0"
+__version__ = "1.1.1"
 
 
 def backend_path() -> str | None:

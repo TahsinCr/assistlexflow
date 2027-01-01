@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.1.1] - 2027-01-01
+
 ### Added
 
 - Added `default_cache_root()` / `alf_model_default_cache_root()` and `default_runtime_dir()` / `alf_runtime_default_dir()` (`~/.cache/assistlexflow` base root, `/models`, and `/runtime/<version>`).

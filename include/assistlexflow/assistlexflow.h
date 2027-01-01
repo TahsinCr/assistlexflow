@@ -22,10 +22,10 @@ extern "C" {
 #  define ALF_API
 #endif
 
-#define ALF_VERSION_STRING "1.1.0-beta"
+#define ALF_VERSION_STRING "1.1.1"
 #define ALF_ABI_VERSION_MAJOR 1
 #define ALF_ABI_VERSION_MINOR 1
-#define ALF_ABI_VERSION_PATCH 0
+#define ALF_ABI_VERSION_PATCH 1
 #define ALF_ABI_VERSION \
     (((uint32_t)ALF_ABI_VERSION_MAJOR << 16) | \
      ((uint32_t)ALF_ABI_VERSION_MINOR << 8)  | \

@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn runtime_version_hardware_and_catalog() {
-        assert_eq!(version(), "1.1.0-beta");
+        assert_eq!(version(), "1.1.1");
         let hw = hardware_profile().expect("hardware_profile");
         assert!(hw.cpu_cores >= 1);
         let raw = catalog_json().expect("catalog_json");
