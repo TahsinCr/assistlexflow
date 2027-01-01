@@ -15,6 +15,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) to eliminate all 51 catalog filename collisions (e.g., `qwen3.5-2b` vs `qwen3.5-2b-mtp`, `gemma-4-e2b` vs `gemma-4-e2b-qat`, `draft`, and `mmproj`).
 - Refactored `src/model_manager.cpp` to delegate all model and runtime downloads to `detail::http_download_file()` (removing legacy inline single-stream WinHTTP/libcurl code) and clean up `.part.meta` sidecars on model deletion and checksum mismatch.
+- Consolidated `src/http_downloader.cpp` and `src/http_downloader_apple.mm` with RAII `WinHttpHandle`, shared parallel session setup/finalization, unified probe retry, shared `atomic_replace_file()`, and compact symbol/option helpers (cutting ~1,160 lines of boilerplate with zero behavior loss).
 
 ### Fixed
 

@@ -325,14 +325,8 @@ void write_verified_sidecar(
         if (!ofs) return;
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, sidecar, ec);
-    if (ec) {
-        std::filesystem::remove(sidecar, ec);
-        ec.clear();
-        std::filesystem::rename(tmp, sidecar, ec);
-        if (ec) {
-            std::filesystem::remove(tmp, ec);
-        }
+    if (!detail::atomic_replace_file(tmp, sidecar, ec)) {
+        std::filesystem::remove(tmp, ec);
     }
 }
 
@@ -595,15 +589,8 @@ ModelManagerResult download_model(
         }
     }
 
-    std::filesystem::rename(part_path, dest, ec);
-    if (ec) {
-        // Windows rename does not overwrite existing files.
-        std::filesystem::remove(dest, ec);
-        ec.clear();
-        std::filesystem::rename(part_path, dest, ec);
-        if (ec) {
-            return {ModelManagerError::Io, "failed to move verified model into cache: " + ec.message(), {}};
-        }
+    if (!detail::atomic_replace_file(part_path, dest, ec)) {
+        return {ModelManagerError::Io, "failed to move verified model into cache: " + ec.message(), {}};
     }
     if (!entry->sha256.empty()) {
         write_verified_sidecar(dest, entry->sha256);
