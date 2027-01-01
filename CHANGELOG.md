@@ -9,11 +9,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added `default_cache_root()` / `alf_model_default_cache_root()` and `default_runtime_dir()` / `alf_runtime_default_dir()` (`~/.cache/assistlexflow` base root, `/models`, and `/runtime/<version>`).
 - Added native `llama-server` runtime provisioning (`ensure_llama_server_runtime()` / `alf_runtime_ensure_server()` / Rust `assistlexflow::ensure_llama_server()`) with atomic staging, file locking, cancellation, and progress callbacks, and added `default_runtime_dir()/bin` to `LocalServerConfig::resolve_server_binary()`.
 - Added `.verified` sidecar metadata (`size`, `mtime_ns`, `sha256`) and explicit `verify` flag on `resolve_cached_model()` / `alf_model_resolve_cached()` / Rust `ModelManager::resolve_cached_with_verify()` so repeated cache lookups avoid full multi-GB SHA-256 rescans.
+- Added adaptive parallel native HTTP downloader (`src/http_downloader.{hpp,cpp}`, `src/http_downloader_apple.mm`): single-thread event-driven `curl_multi` (Linux/macOS/Android, with `RTLD_DEFAULT` / dynamic `dlopen` / optional `ALF_USE_LINKED_CURL`), native `WinHTTP` parallel workers (Windows), and native `NSURLSession` (iOS/tvOS/watchOS); dynamic hardware- and multi-download concurrency scaling; work-stealing chunk queue with HTTP keep-alive reuse, direct offset writes, and file preallocation; crash-safe ETag-validated `.part.meta` resume; automatic single-stream fallback on Range-ignoring servers; `429`/`503` backoff throttling; and presigned redirect re-probe recovery.
 
 ### Changed
 
 - Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) to eliminate all 51 catalog filename collisions (e.g., `qwen3.5-2b` vs `qwen3.5-2b-mtp`, `gemma-4-e2b` vs `gemma-4-e2b-qat`, `draft`, and `mmproj`).
-- Optimized model downloads (`src/model_manager.cpp`): 512 KiB libcurl socket buffer / 256 KiB WinHTTP read buffer, 1 MiB file write buffer, TCP keepalive, `CURLOPT_NOSIGNAL`, stall timeout (`LOW_SPEED_LIMIT`/`TIME`), `100 ms / 512 KiB` progress throttling, disk free-space precheck, HTTP `200` vs `206` safe resume handling (truncates `.part` on ignored `Range`), and 3× exponential-backoff retry resuming from `.part`.
+- Refactored `src/model_manager.cpp` to delegate all model and runtime downloads to `detail::http_download_file()` (removing legacy inline single-stream WinHTTP/libcurl code) and clean up `.part.meta` sidecars on model deletion and checksum mismatch.
 
 ### Fixed
 

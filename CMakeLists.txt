@@ -10,6 +10,7 @@ option(ALF_BUILD_LLAMA "Fetch and build bundled llama-server" ON)
 option(ALF_BACKEND_DL "Build llama.cpp backends as dynamically loaded plugins (CPU + Vulkan/Metal + optional CUDA)" OFF)
 option(ALF_ENABLE_CLI "Build assistlexflow CLI binary" ON)
 option(ALF_ENABLE_MODEL_DOWNLOAD "Enable platform-native HTTPS model downloads in C++ model_manager" ON)
+option(ALF_USE_LINKED_CURL "Link directly against libcurl instead of dynamic dlopen on POSIX/Android" OFF)
 option(ALF_ENABLE_NODE_BINDING "Build Node.js N-API native addon" OFF)
 option(ASSISTLEXFLOW_BUILD_TESTS "Build AssistLexFlow unit and integration tests" ON)
 option(ASSISTLEXFLOW_BUILD_BENCHMARKS "Build AssistLexFlow benchmark suite" ON)
@@ -177,6 +178,7 @@ add_library(assistlexflow ${_ALF_LIB_TYPE}
     src/local_server.cpp
     src/client.cpp
     src/system.cpp
+    src/http_downloader.cpp
     src/model_manager.cpp
     src/c_api.cpp
 )
@@ -218,6 +220,17 @@ target_compile_definitions(assistlexflow PRIVATE
 )
 if(ALF_ENABLE_MODEL_DOWNLOAD)
     target_compile_definitions(assistlexflow PRIVATE ALF_ENABLE_MODEL_DOWNLOAD)
+    if(APPLE AND IOS)
+        enable_language(OBJCXX)
+        target_sources(assistlexflow PRIVATE src/http_downloader_apple.mm)
+        set_source_files_properties(src/http_downloader_apple.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+        target_compile_definitions(assistlexflow PRIVATE ALF_USE_NSURLSESSION)
+        target_link_libraries(assistlexflow PRIVATE "-framework Foundation")
+    elseif(ALF_USE_LINKED_CURL AND NOT WIN32)
+        find_package(CURL REQUIRED)
+        target_compile_definitions(assistlexflow PRIVATE ALF_USE_LINKED_CURL)
+        target_link_libraries(assistlexflow PRIVATE CURL::libcurl)
+    endif()
 endif()
 if(WIN32)
     target_link_libraries(assistlexflow PRIVATE ws2_32)
@@ -283,6 +296,7 @@ if(ASSISTLEXFLOW_BUILD_TESTS AND BUILD_TESTING)
             vendor::cpp-httplib
             vendor::nlohmann
     )
+    target_include_directories(assistlexflow_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     if(WIN32)
         target_link_libraries(assistlexflow_tests PRIVATE ws2_32)
     endif()

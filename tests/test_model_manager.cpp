@@ -1,6 +1,7 @@
 #include "assistlexflow/assistlexflow.h"
 #include "assistlexflow/model_manager.hpp"
 #include "assistlexflow/system.hpp"
+#include "http_downloader.hpp"
 #include "test_harness.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -255,6 +256,181 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
         check(pl.device.has_value() && *pl.device == "Vulkan0",
               "plan_server_config must prefer bundled Vulkan plugin over absent CUDA plugin");
     }
+
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+}
+
+ALF_TEST(http_downloader_parallel_resume_fallback_and_scaling) {
+    using namespace assistlexflow::detail;
+
+    // 1. Dynamic hardware & multi-download concurrency scaling
+    {
+        const auto single_large = plan_download_profile(256ULL * 1024ULL * 1024ULL, 1);
+        const auto quad_large = plan_download_profile(256ULL * 1024ULL * 1024ULL, 4);
+        const auto small_file = plan_download_profile(1ULL * 1024ULL * 1024ULL, 1);
+        check(single_large.connections >= 2, "large single download should use >= 2 connections");
+        check(quad_large.connections <= single_large.connections,
+              "multi-download concurrency must scale down per-file connections");
+        check(quad_large.connections * 4 <= quad_large.total_connection_budget + 3,
+              "multi-download total connections must respect process budget");
+        check(small_file.connections == 1, "small file below threshold must use 1 connection");
+    }
+
+    auto tmp = make_temp_dir("parallel_dl");
+
+    // Generate deterministic 512 KiB non-repeating binary payload
+    constexpr std::size_t kPayloadSize = 512 * 1024;
+    std::string big_payload(kPayloadSize, '\0');
+    for (std::size_t i = 0; i < kPayloadSize; ++i) {
+        big_payload[i] = static_cast<char>((i * 131u + (i >> 8) * 17u + 37u) & 0xffu);
+    }
+    const auto ref_path = tmp / "ref.bin";
+    {
+        std::ofstream ofs(ref_path, std::ios::binary);
+        ofs.write(big_payload.data(), static_cast<std::streamsize>(big_payload.size()));
+    }
+    const std::string ref_sha = assistlexflow::compute_file_sha256(ref_path);
+
+    auto serve_ranged = [&](const httplib::Request & req, httplib::Response & res, bool slow_chunks) {
+        res.set_header("Accept-Ranges", "bytes");
+        res.set_header("ETag", "\"alf-test-etag-v1\"");
+        if (slow_chunks) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        res.status = req.has_header("Range") ? 206 : 200;
+        // cpp-httplib automatically serves HEAD and slices Range requests out of full res.body.
+        res.set_content(big_payload, "application/octet-stream");
+    };
+
+    httplib::Server svr;
+    svr.Get("/big.gguf", [&](const httplib::Request & req, httplib::Response & res) {
+        serve_ranged(req, res, false);
+    });
+    svr.Get("/slow.gguf", [&](const httplib::Request & req, httplib::Response & res) {
+        serve_ranged(req, res, true);
+    });
+    // Server that refuses HEAD and streams chunked 200 OK ignoring Range
+    svr.Get("/norange.gguf", [&](const httplib::Request & req, httplib::Response & res) {
+        if (req.method == "HEAD") {
+            res.status = 405;
+            return;
+        }
+        res.status = 200;
+        res.set_chunked_content_provider("application/octet-stream",
+            [&big_payload](std::size_t offset, httplib::DataSink & sink) {
+                if (offset >= big_payload.size()) {
+                    sink.done();
+                    return true;
+                }
+                const std::size_t n = std::min<std::size_t>(16384, big_payload.size() - offset);
+                sink.write(big_payload.data() + offset, n);
+                return true;
+            });
+    });
+    // Redirect + transient 503 retry recovery
+    std::atomic<int> flaky_hits{0};
+    svr.Get("/redir.gguf", [](const httplib::Request &, httplib::Response & res) {
+        res.set_redirect("/flaky.gguf", 302);
+    });
+    svr.Get("/flaky.gguf", [&](const httplib::Request & req, httplib::Response & res) {
+        if (req.method == "GET" && req.has_header("Range") &&
+            req.get_header_value("Range") != "bytes=0-0") {
+            if (flaky_hits.fetch_add(1) == 0) {
+                res.status = 503;
+                return;
+            }
+        }
+        serve_ranged(req, res, false);
+    });
+
+    const int port = svr.bind_to_any_port("127.0.0.1");
+    std::thread th([&svr]() { svr.listen_after_bind(); });
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    HttpDownloadOptions opts;
+    opts.min_parallel_bytes = 64 * 1024;
+    opts.min_chunk_bytes = 16 * 1024;
+    opts.max_connections = 4;
+
+    // 2. Parallel multi-chunk download + monotonic progress + SHA-256 verification
+    {
+        const auto part = tmp / "parallel.part";
+        std::uint64_t prev_dl = 0;
+        std::uint64_t final_dl = 0;
+        bool monotonic = true;
+        auto res = http_download_file(base + "/big.gguf", part, opts, nullptr,
+            [&](std::uint64_t dl, std::uint64_t) -> bool {
+                if (dl < prev_dl) monotonic = false;
+                prev_dl = dl;
+                final_dl = dl;
+                return true;
+            });
+        check(res.ok(), res.message.c_str());
+        check(res.used_parallel, "expected parallel download for 512 KiB payload");
+        check(res.connections_used >= 2, "expected >= 2 parallel connections");
+        check(monotonic && final_dl == kPayloadSize, "progress must be monotonic and reach total_bytes");
+        check(assistlexflow::compute_file_sha256(part) == ref_sha, "parallel downloaded SHA-256 mismatch");
+        check(!std::filesystem::exists(part.string() + ".meta"), ".part.meta must be removed on completion");
+    }
+
+    // 3. Mid-download cancellation + resumable .part.meta continuation
+    {
+        const auto part = tmp / "resumable.part";
+        std::atomic<bool> cancel{false};
+        auto c_res = http_download_file(base + "/slow.gguf", part, opts, &cancel,
+            [&](std::uint64_t dl, std::uint64_t) -> bool {
+                if (dl >= 64 * 1024) {
+                    cancel.store(true);
+                    return false;
+                }
+                return true;
+            });
+        check(c_res.status == HttpDownloadStatus::Cancelled, "expected Cancelled mid-download");
+        check(std::filesystem::is_regular_file(part.string() + ".meta"),
+              ".part.meta must be persisted on mid-download cancel");
+
+        auto r_res = http_download_file(base + "/slow.gguf", part, opts, nullptr, {});
+        check(r_res.ok(), r_res.message.c_str());
+        check(r_res.resumed, "expected second download to resume from .part.meta");
+        check(assistlexflow::compute_file_sha256(part) == ref_sha, "resumed parallel SHA-256 mismatch");
+        check(!std::filesystem::exists(part.string() + ".meta"), ".part.meta must be removed after resume");
+    }
+
+    // 4. Fallback to single-stream when server ignores Range (200 OK)
+    {
+        const auto part = tmp / "norange.part";
+        auto res = http_download_file(base + "/norange.gguf", part, opts, nullptr, {});
+        check(res.ok(), res.message.c_str());
+        check(!res.used_parallel, "server returning 200 OK must fall back to single-stream");
+        check(assistlexflow::compute_file_sha256(part) == ref_sha, "fallback single-stream SHA-256 mismatch");
+    }
+
+    // 5. 302 Redirect resolution + transient 503 retry recovery
+    {
+        const auto part = tmp / "redir.part";
+        auto res = http_download_file(base + "/redir.gguf", part, opts, nullptr, {});
+        check(res.ok(), res.message.c_str());
+        check(assistlexflow::compute_file_sha256(part) == ref_sha, "redirect+retry SHA-256 mismatch");
+    }
+
+    // 6. Concurrent multi-file downloads (2 simultaneous transfers)
+    {
+        const auto p1 = tmp / "conc1.part";
+        const auto p2 = tmp / "conc2.part";
+        HttpDownloadResult r1, r2;
+        std::thread t1([&]() { r1 = http_download_file(base + "/slow.gguf", p1, opts, nullptr, {}); });
+        std::thread t2([&]() { r2 = http_download_file(base + "/slow.gguf", p2, opts, nullptr, {}); });
+        t1.join();
+        t2.join();
+        check(r1.ok() && r2.ok(), "concurrent downloads both must succeed");
+        check(assistlexflow::compute_file_sha256(p1) == ref_sha, "concurrent #1 SHA-256 mismatch");
+        check(assistlexflow::compute_file_sha256(p2) == ref_sha, "concurrent #2 SHA-256 mismatch");
+        check(active_download_count() == 0, "active_download_count must return to 0");
+    }
+
+    svr.stop();
+    if (th.joinable()) th.join();
 
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);
