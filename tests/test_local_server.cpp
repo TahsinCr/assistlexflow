@@ -285,3 +285,50 @@ ALF_TEST(local_server_builds_deep_tuning_override_flags) {
 
     std::filesystem::remove_all(tmp);
 }
+
+ALF_TEST(local_server_fast_watchdog_teardown_and_resource_usage) {
+#ifdef __linux__
+    const auto tmp = std::filesystem::temp_directory_path() / "assistlexflow_test_watchdog";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+    const auto fake_server = tmp / "llama-server";
+    const auto fake_model = tmp / "model.gguf";
+    {
+        std::ofstream srv(fake_server);
+        srv << "#!/bin/sh\nsleep 30\n";
+    }
+    std::filesystem::permissions(
+        fake_server,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+            std::filesystem::perms::owner_exec);
+    {
+        std::ofstream mdl(fake_model, std::ios::binary);
+        std::string pad(2 * 1024 * 1024, 'G');
+        mdl.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+    }
+
+    LocalServerConfig cfg;
+    cfg.server = fake_server;
+    cfg.model = fake_model;
+    cfg.port = LocalServerConfig::allocate_ephemeral_loopback_port();
+    cfg.idle_timeout_ms = 60000;
+    cfg.n_gpu_layers = "all";
+
+    assistlexflow::LocalServerProcess proc(cfg);
+    proc.start();
+    ALF_CHECK(proc.is_running());
+
+    const auto usage = proc.resource_usage();
+    ALF_CHECK_EQ(usage.estimated_vram_mb, 2u);
+    ALF_CHECK(usage.vram_budget_is_advisory);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    proc.stop(1000);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    ALF_CHECK(!proc.is_running());
+    ALF_CHECK(elapsed_ms < 500);
+
+    std::filesystem::remove_all(tmp);
+#endif
+}

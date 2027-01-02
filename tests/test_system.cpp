@@ -78,4 +78,37 @@ ALF_TEST(system_plan_server_config_scales_per_hardware_and_respects_overrides) {
     ALF_CHECK(custom_planned.cache_type_v == "f16");
     ALF_CHECK_EQ(custom_planned.threads.value_or(0), 3u);
     ALF_CHECK(custom_planned.fit == "on");
+
+    // 5. Batch/ubatch sizing, CPU flash_attn=auto, multi-slot kv_unified, and explicit GPU override on CPU hw
+    ALF_CHECK_EQ(tight_planned.batch_size.value_or(0), 1024u);
+    ALF_CHECK_EQ(tight_planned.ubatch_size.value_or(0), 512u);
+    ALF_CHECK_EQ(ample_planned.batch_size.value_or(0), 2048u);
+    ALF_CHECK_EQ(ample_planned.ubatch_size.value_or(0), 1024u);
+    ALF_CHECK_EQ(cpu_planned.batch_size.value_or(0), 512u);
+    ALF_CHECK_EQ(cpu_planned.ubatch_size.value_or(0), 256u);
+    ALF_CHECK(cpu_planned.flash_attn == "auto");
+    ALF_CHECK(!ample_planned.kv_unified);
+
+    LocalServerConfig multi_slot_cfg;
+    multi_slot_cfg.parallel = 4;
+    multi_slot_cfg.batch_size = 768;
+    multi_slot_cfg.ubatch_size = 192;
+    const LocalServerConfig multi_planned = plan_server_config(ample_gpu, multi_slot_cfg, k3Gb);
+    ALF_CHECK(multi_planned.kv_unified);
+    ALF_CHECK_EQ(multi_planned.batch_size.value_or(0), 768u);
+    ALF_CHECK_EQ(multi_planned.ubatch_size.value_or(0), 192u);
+
+    LocalServerConfig forced_gpu_on_cpu_hw;
+    forced_gpu_on_cpu_hw.device = "Vulkan0";
+    const LocalServerConfig forced_planned = plan_server_config(cpu_only, forced_gpu_on_cpu_hw, k3Gb);
+    ALF_CHECK(forced_planned.device == "Vulkan0");
+    ALF_CHECK(forced_planned.n_gpu_layers != "0");
+    ALF_CHECK(forced_planned.flash_attn == "on");
+
+    // 6. Repeated probe_hardware() uses cache consistently without error
+    const HardwareProfile hw1 = probe_hardware();
+    const HardwareProfile hw2 = probe_hardware();
+    ALF_CHECK_EQ(hw1.cpu_cores, hw2.cpu_cores);
+    ALF_CHECK_EQ(hw1.best_backend, hw2.best_backend);
+    ALF_CHECK_EQ(hw1.ram_total_mb, hw2.ram_total_mb);
 }

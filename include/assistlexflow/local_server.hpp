@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -128,7 +129,11 @@ private:
     std::atomic<int> state_{static_cast<int>(ServerState::Stopped)};
     std::atomic<std::uint64_t> last_activity_ms_{0};
     std::atomic<bool> watchdog_stop_{false};
+    std::mutex watchdog_mu_;
+    std::condition_variable watchdog_cv_;
     std::thread watchdog_;
+    std::uint64_t cached_estimated_vram_mb_ = 0;
+    bool vram_estimate_valid_ = false;
     std::string last_error_text_;
 };
 
