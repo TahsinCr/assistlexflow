@@ -59,7 +59,7 @@ pub fn catalog_json() -> Result<String> {
 }
 
 pub fn default_cache_root() -> Result<PathBuf> {
-    let mut buf = vec![0u8; 1024];
+    let mut buf = [0u8; 1024];
     crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_model_default_cache_root(buf.as_mut_ptr() as *mut _, buf.len())
@@ -71,7 +71,7 @@ pub fn default_cache_root() -> Result<PathBuf> {
 }
 
 pub fn default_cache_dir() -> Result<PathBuf> {
-    let mut buf = vec![0u8; 1024];
+    let mut buf = [0u8; 1024];
     crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_model_default_cache_dir(buf.as_mut_ptr() as *mut _, buf.len())
@@ -87,7 +87,7 @@ pub fn default_runtime_dir(version: Option<&str>) -> Result<PathBuf> {
         Some(v) => Some(CString::new(v).map_err(|_| Error::InvalidArg("NUL in version".into()))?),
         None => None,
     };
-    let mut buf = vec![0u8; 1024];
+    let mut buf = [0u8; 1024];
     crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_runtime_default_dir(
@@ -158,7 +158,8 @@ where
         ),
         None => None,
     };
-    let mut buf = vec![0u8; 2048];
+    let mut buf = [0u8; 2048];
+    let buf_slice: &mut [u8] = &mut buf;
     with_progress(on_progress, |cb_fn, cb_data| unsafe {
         check_status(sys::alf_runtime_ensure_server(
             c_ver.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
@@ -166,8 +167,8 @@ where
             cancel.map_or(std::ptr::null_mut(), CancelToken::as_raw),
             cb_fn,
             cb_data,
-            buf.as_mut_ptr() as *mut _,
-            buf.len(),
+            buf_slice.as_mut_ptr() as *mut _,
+            buf_slice.len(),
         ))
     })?;
     let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
@@ -235,7 +236,7 @@ impl ModelManager {
             ),
             None => None,
         };
-        let mut buf = vec![0u8; 2048];
+        let mut buf = [0u8; 2048];
         crate::error::check_abi()?;
         check_status(unsafe {
             sys::alf_model_resolve_cached(
@@ -278,7 +279,8 @@ impl ModelManager {
             ),
             None => None,
         };
-        let mut buf = vec![0u8; 2048];
+        let mut buf = [0u8; 2048];
+        let buf_slice: &mut [u8] = &mut buf;
         with_progress(on_progress, |cb_fn, cb_data| unsafe {
             check_status(sys::alf_model_download(
                 c_kind.as_ptr(),
@@ -288,8 +290,8 @@ impl ModelManager {
                 cancel.map_or(std::ptr::null_mut(), CancelToken::as_raw),
                 cb_fn,
                 cb_data,
-                buf.as_mut_ptr() as *mut _,
-                buf.len(),
+                buf_slice.as_mut_ptr() as *mut _,
+                buf_slice.len(),
             ))
         })?;
         let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
@@ -340,84 +342,114 @@ impl ModelManager {
 
 #[cfg(feature = "serde")]
 pub fn parse_catalog() -> Result<Vec<ModelSpec>> {
-    let raw = catalog_json()?;
-    let val: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| Error::Json(e.to_string()))?;
-    let models = val
-        .get("models")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| Error::Json("catalog missing models array".into()))?;
-    let default_ctx = val
-        .get("default_context")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(65536) as u32;
+    #[derive(serde::Deserialize, Default)]
+    struct RawCaps {
+        #[serde(default)]
+        thinking: bool,
+        #[serde(default)]
+        default_thinking: bool,
+        mtp: Option<bool>,
+        #[serde(default)]
+        speculative_draft: bool,
+        #[serde(default)]
+        vision: bool,
+        #[serde(default)]
+        audio: bool,
+        #[serde(default)]
+        video: bool,
+        #[serde(default)]
+        tool_calling: bool,
+        #[serde(default)]
+        streaming: bool,
+    }
 
-    let mut out = Vec::with_capacity(models.len());
-    for m in models {
-        let caps = m.get("capabilities");
+    #[derive(serde::Deserialize)]
+    struct RawModel {
+        kind: Option<String>,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        family: String,
+        #[serde(default)]
+        quant: String,
+        #[serde(default)]
+        role: String,
+        #[serde(default)]
+        filename: String,
+        #[serde(default)]
+        url: String,
+        sha256: Option<String>,
+        #[serde(default)]
+        min_vram_mb: u32,
+        #[serde(default)]
+        min_ram_mb: u32,
+        #[serde(default)]
+        estimated_vram_mb: u32,
+        #[serde(default)]
+        estimated_ram_mb: u32,
+        max_context: Option<u32>,
+        recommended_context: Option<u32>,
+        recommended_profile: Option<String>,
+        recommended_reasoning: Option<String>,
+        recommended_spec_type: Option<String>,
+        download_size_mb: Option<f64>,
+        #[serde(default)]
+        languages: Vec<String>,
+        #[serde(default)]
+        language_count: u32,
+        #[serde(default)]
+        multilingual: bool,
+        #[serde(default)]
+        mtp: bool,
+        capabilities: Option<RawCaps>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RawCatalog {
+        default_context: Option<u32>,
+        models: Vec<RawModel>,
+    }
+
+    let raw = catalog_json()?;
+    let cat: RawCatalog =
+        serde_json::from_str(&raw).map_err(|e| Error::Json(e.to_string()))?;
+    let default_ctx = cat.default_context.unwrap_or(65536);
+
+    let mut out = Vec::with_capacity(cat.models.len());
+    for m in cat.models {
+        let caps = m.capabilities.unwrap_or_default();
         out.push(ModelSpec {
-            kind: m.get("kind").and_then(|v| v.as_str()).unwrap_or("llm").into(),
-            name: m.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
-            family: m.get("family").and_then(|v| v.as_str()).unwrap_or("").into(),
-            quant: m.get("quant").and_then(|v| v.as_str()).unwrap_or("").into(),
-            role: m.get("role").and_then(|v| v.as_str()).unwrap_or("").into(),
-            filename: m.get("filename").and_then(|v| v.as_str()).unwrap_or("").into(),
-            url: m.get("url").and_then(|v| v.as_str()).unwrap_or("").into(),
-            sha256: m.get("sha256").and_then(|v| v.as_str()).map(String::from),
-            min_vram_mb: m.get("min_vram_mb").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-            min_ram_mb: m.get("min_ram_mb").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-            estimated_vram_mb: m
-                .get("estimated_vram_mb")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32,
-            estimated_ram_mb: m
-                .get("estimated_ram_mb")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32,
-            max_context: m
-                .get("max_context")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(default_ctx as u64) as u32,
-            recommended_context: m
-                .get("recommended_context")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(default_ctx as u64) as u32,
-            recommended_profile: m
-                .get("recommended_profile")
-                .and_then(|v| v.as_str())
-                .unwrap_or("balanced")
-                .into(),
-            recommended_reasoning: m
-                .get("recommended_reasoning")
-                .and_then(|v| v.as_str())
-                .unwrap_or("off")
-                .into(),
-            recommended_spec_type: m
-                .get("recommended_spec_type")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            download_size_mb: m.get("download_size_mb").and_then(|v| v.as_f64()),
-            languages: m
-                .get("languages")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            language_count: m.get("language_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-            multilingual: m.get("multilingual").and_then(|v| v.as_bool()).unwrap_or(false),
+            kind: m.kind.unwrap_or_else(|| "llm".into()),
+            name: m.name,
+            family: m.family,
+            quant: m.quant,
+            role: m.role,
+            filename: m.filename,
+            url: m.url,
+            sha256: m.sha256,
+            min_vram_mb: m.min_vram_mb,
+            min_ram_mb: m.min_ram_mb,
+            estimated_vram_mb: m.estimated_vram_mb,
+            estimated_ram_mb: m.estimated_ram_mb,
+            max_context: m.max_context.unwrap_or(default_ctx),
+            recommended_context: m.recommended_context.unwrap_or(default_ctx),
+            recommended_profile: m.recommended_profile.unwrap_or_else(|| "balanced".into()),
+            recommended_reasoning: m.recommended_reasoning.unwrap_or_else(|| "off".into()),
+            recommended_spec_type: m.recommended_spec_type,
+            download_size_mb: m.download_size_mb,
+            languages: m.languages,
+            language_count: m.language_count,
+            multilingual: m.multilingual,
             capabilities: ModelCapabilities {
-                thinking: caps.and_then(|c| c.get("thinking")).and_then(|v| v.as_bool()).unwrap_or(false),
-                default_thinking: caps.and_then(|c| c.get("default_thinking")).and_then(|v| v.as_bool()).unwrap_or(false),
-                mtp: caps.and_then(|c| c.get("mtp")).and_then(|v| v.as_bool()).unwrap_or(m.get("mtp").and_then(|v| v.as_bool()).unwrap_or(false)),
-                speculative_draft: caps.and_then(|c| c.get("speculative_draft")).and_then(|v| v.as_bool()).unwrap_or(false),
-                vision: caps.and_then(|c| c.get("vision")).and_then(|v| v.as_bool()).unwrap_or(false),
-                audio: caps.and_then(|c| c.get("audio")).and_then(|v| v.as_bool()).unwrap_or(false),
-                video: caps.and_then(|c| c.get("video")).and_then(|v| v.as_bool()).unwrap_or(false),
-                tool_calling: caps.and_then(|c| c.get("tool_calling")).and_then(|v| v.as_bool()).unwrap_or(false),
-                streaming: caps.and_then(|c| c.get("streaming")).and_then(|v| v.as_bool()).unwrap_or(false),
+                thinking: caps.thinking,
+                default_thinking: caps.default_thinking,
+                mtp: caps.mtp.unwrap_or(m.mtp),
+                speculative_draft: caps.speculative_draft,
+                vision: caps.vision,
+                audio: caps.audio,
+                video: caps.video,
+                tool_calling: caps.tool_calling,
+                streaming: caps.streaming,
             },
         });
     }

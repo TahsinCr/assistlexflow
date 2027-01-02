@@ -290,7 +290,7 @@ impl LocalServer {
     }
 
     pub fn base_url(&self) -> Result<String> {
-        let mut buf = vec![0u8; 256];
+        let mut buf = [0u8; 256];
         check_status(unsafe {
             sys::alf_server_base_url(self.ptr, buf.as_mut_ptr() as *mut _, buf.len())
         })?;

@@ -365,4 +365,89 @@ mod tests {
             "cancellation took too long: {elapsed:?}"
         );
     }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn typed_client_reuses_keepalive_and_retries_stale_socket() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = accepts.clone();
+
+        let handle = thread::spawn(move || {
+            // Connection 1: serves 2 requests on ONE keep-alive socket (JSON + chunked SSE), then drops.
+            let (mut s1, _) = listener.accept().expect("accept1");
+            accepts_srv.fetch_add(1, Ordering::Relaxed);
+
+            let _ = read_mock_http_req(&mut s1);
+            let body1 = r#"{"choices":[{"message":{"role":"assistant","content":"First \"ok\"\nline"},"finish_reason":"stop"}]}"#;
+            write!(
+                s1,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body1}",
+                body1.len()
+            )
+            .unwrap();
+            let _ = s1.flush();
+
+            let _ = read_mock_http_req(&mut s1);
+            let sse = encode_chunked(&[
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Esc \\\"tok\\\"\\n\"}}]}\n\n",
+                "data: {\"choices\":null,\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+                "data: [DONE]\n\n",
+            ]);
+            write!(
+                s1,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{sse}"
+            )
+            .unwrap();
+            let _ = s1.flush();
+            // Now close socket abruptly while client holds it in the pool to test stale retry.
+            let _ = s1.shutdown(std::net::Shutdown::Both);
+            drop(s1);
+
+            // Connection 2: serves request 3 after transparent stale-socket retry.
+            let (mut s2, _) = listener.accept().expect("accept2");
+            accepts_srv.fetch_add(1, Ordering::Relaxed);
+            let _ = read_mock_http_req(&mut s2);
+            let body3 = r#"{"choices":[{"message":{"role":"assistant","content":"Recovered"},"finish_reason":"stop"}]}"#;
+            write!(
+                s2,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body3}",
+                body3.len()
+            )
+            .unwrap();
+            let _ = s2.flush();
+        });
+
+        let client = Client::new(format!("http://{addr}/v1")).expect("client");
+        let r1 = client
+            .generate(&[ChatMessage::user("one")], &GenerateOptions::default())
+            .expect("req1");
+        assert_eq!(r1.content, "First \"ok\"\nline");
+
+        let mut streamed = String::new();
+        let r2 = client
+            .generate_stream(&[ChatMessage::user("two")], &GenerateOptions::default(), |c| {
+                streamed.push_str(&c.delta);
+                true
+            })
+            .expect("req2");
+        assert_eq!(streamed, "Esc \"tok\"\n");
+        assert_eq!(r2.content, "Esc \"tok\"\n");
+        assert_eq!(r2.telemetry.prompt_tokens, Some(5));
+        assert_eq!(accepts.load(Ordering::Relaxed), 1, "req1 and req2 must share 1 keep-alive TCP connection");
+
+        // Wait briefly for server shutdown FIN to arrive on pooled socket, then issue req3.
+        thread::sleep(std::time::Duration::from_millis(30));
+        let r3 = client
+            .generate(&[ChatMessage::user("three")], &GenerateOptions::default())
+            .expect("req3 stale retry");
+        assert_eq!(r3.content, "Recovered");
+        assert_eq!(accepts.load(Ordering::Relaxed), 2);
+
+        handle.join().unwrap();
+    }
 }

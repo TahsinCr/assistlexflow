@@ -3,10 +3,13 @@ use crate::error::{Error, Result};
 use crate::optimizer::SamplingProfile;
 use crate::relay::RelayServer;
 use crate::server::LocalServer;
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::fmt::{self, Write as _};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,21 +75,236 @@ pub struct StreamChunk {
     pub telemetry: Option<GenerationTelemetry>,
 }
 
+const POOL_MAX_CONNS: usize = 4;
+const POOL_MAX_IDLE: Duration = Duration::from_secs(25);
+const READER_CAPACITY: usize = 16 * 1024;
+
+struct PooledConn {
+    reader: BufReader<TcpStream>,
+    last_used: Instant,
+}
+
+#[derive(Clone, Default)]
+struct ConnPool {
+    inner: Arc<Mutex<Vec<PooledConn>>>,
+}
+
+impl fmt::Debug for ConnPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = self.inner.lock().map(|g| g.len()).unwrap_or(0);
+        f.debug_struct("ConnPool").field("idle", &len).finish()
+    }
+}
+
+impl ConnPool {
+    fn take(&self) -> Option<BufReader<TcpStream>> {
+        let mut guard = self.inner.lock().ok()?;
+        let now = Instant::now();
+        while let Some(conn) = guard.pop() {
+            if now.duration_since(conn.last_used) <= POOL_MAX_IDLE {
+                return Some(conn.reader);
+            }
+        }
+        None
+    }
+
+    fn put(&self, reader: BufReader<TcpStream>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.len() < POOL_MAX_CONNS {
+                guard.push(PooledConn {
+                    reader,
+                    last_used: Instant::now(),
+                });
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Client {
     host: String,
     port: u16,
+    cached_addr: Option<SocketAddr>,
     prefix: String,
     api_key: Option<String>,
     default_timeout: Duration,
+    pool: ConnPool,
 }
 
 struct HttpResponse {
     status: u16,
     is_chunked: bool,
     content_length: Option<usize>,
+    server_close: bool,
     reader: BufReader<TcpStream>,
     deadline: Instant,
+}
+
+// Borrowed request serializer: avoids intermediate serde_json::Value tree allocations.
+#[derive(Serialize)]
+struct ChatTemplateKwargs {
+    enable_thinking: bool,
+}
+
+#[derive(Serialize)]
+struct ChatRequestPayload<'a> {
+    messages: &'a [ChatMessage],
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed: Option<u64>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    stop: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id_slot: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<ChatTemplateKwargs>,
+}
+
+fn slice_is_empty<T>(s: &[T]) -> bool {
+    s.is_empty()
+}
+
+// Zero-copy-capable Option<Cow<'de, str>> deserializer that borrows unescaped JSON strings
+// and falls back to Cow::Owned for escaped strings without failing on any serde_json version.
+fn deserialize_opt_cow<'de, D>(deserializer: D) -> std::result::Result<Option<Cow<'de, str>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptCowVisitor;
+    impl<'de> Visitor<'de> for OptCowVisitor {
+        type Value = Option<Cow<'de, str>>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an optional string")
+        }
+        fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            struct Inner;
+            impl<'de> Visitor<'de> for Inner {
+                type Value = Cow<'de, str>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a string")
+                }
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> std::result::Result<Self::Value, E> {
+                    Ok(Cow::Borrowed(v))
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                    Ok(Cow::Owned(v.to_owned()))
+                }
+                fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                    Ok(Cow::Owned(v))
+                }
+            }
+            deserializer.deserialize_str(Inner).map(Some)
+        }
+    }
+    deserializer.deserialize_option(OptCowVisitor)
+}
+
+// Reads only the first element of a JSON array without allocating a Vec.
+struct FirstElement<T>(Option<T>);
+
+impl<T> Default for FirstElement<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for FirstElement<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct FirstVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for FirstVisitor<T> {
+            type Value = FirstElement<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error> {
+                let first = seq.next_element::<T>()?;
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(FirstElement(first))
+            }
+        }
+        deserializer.deserialize_seq(FirstVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+struct RawPromptTokensDetails {
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    prompt_tokens_details: Option<RawPromptTokensDetails>,
+}
+
+#[derive(Deserialize)]
+struct RawTimings {
+    cache_n: Option<u64>,
+    prompt_ms: Option<f64>,
+    predicted_ms: Option<f64>,
+    predicted_per_second: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct RawMessage<'a> {
+    #[serde(default, borrow, deserialize_with = "deserialize_opt_cow")]
+    content: Option<Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "deserialize_opt_cow")]
+    reasoning_content: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct RawCompletionChoice<'a> {
+    #[serde(borrow)]
+    message: Option<RawMessage<'a>>,
+    #[serde(default, borrow, deserialize_with = "deserialize_opt_cow")]
+    finish_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct RawCompletionResponse<'a> {
+    #[serde(default, borrow)]
+    choices: Option<FirstElement<RawCompletionChoice<'a>>>,
+    usage: Option<RawUsage>,
+    timings: Option<RawTimings>,
+}
+
+#[derive(Deserialize)]
+struct RawStreamChoice<'a> {
+    #[serde(borrow)]
+    delta: Option<RawMessage<'a>>,
+    #[serde(default, borrow, deserialize_with = "deserialize_opt_cow")]
+    finish_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct RawStreamFrame<'a> {
+    #[serde(default, borrow)]
+    choices: Option<FirstElement<RawStreamChoice<'a>>>,
+    usage: Option<RawUsage>,
+    timings: Option<RawTimings>,
 }
 
 impl Client {
@@ -100,23 +318,44 @@ impl Client {
             Some(idx) => (&rest[..idx], &rest[idx..]),
             None => (rest, "/v1"),
         };
-        let (host, port) = match hostport.rfind(':') {
-            Some(idx) => {
-                let h = hostport[..idx].to_string();
-                let p: u16 = hostport[idx + 1..]
-                    .parse()
-                    .map_err(|_| Error::InvalidArg("invalid port in base_url".into()))?;
-                (h, p)
+        let (host, port) = if let Some(after_open) = hostport.strip_prefix('[') {
+            let close = after_open
+                .find(']')
+                .ok_or_else(|| Error::InvalidArg("malformed IPv6 host in base_url".into()))?;
+            let h = after_open[..close].to_string();
+            let tail = &after_open[close + 1..];
+            let p = if let Some(port_s) = tail.strip_prefix(':') {
+                port_s
+                    .parse::<u16>()
+                    .map_err(|_| Error::InvalidArg("invalid port in base_url".into()))?
+            } else if tail.is_empty() {
+                80
+            } else {
+                return Err(Error::InvalidArg("malformed authority in base_url".into()));
+            };
+            (h, p)
+        } else {
+            match hostport.rfind(':') {
+                Some(idx) => {
+                    let h = hostport[..idx].to_string();
+                    let p: u16 = hostport[idx + 1..]
+                        .parse()
+                        .map_err(|_| Error::InvalidArg("invalid port in base_url".into()))?;
+                    (h, p)
+                }
+                None => (hostport.to_string(), 80),
             }
-            None => (hostport.to_string(), 80),
         };
+        let cached_addr = host.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, port));
         let prefix = if path.is_empty() { "/v1".to_string() } else { path.to_string() };
         Ok(Self {
             host,
             port,
+            cached_addr,
             prefix,
             api_key: None,
             default_timeout: Duration::from_secs(120),
+            pool: ConnPool::default(),
         })
     }
 
@@ -142,79 +381,71 @@ impl Client {
         ChatSession::new(self, system_prompt)
     }
 
-    fn connect(&self, timeout: Duration) -> Result<TcpStream> {
-        let addr: SocketAddr = (self.host.as_str(), self.port)
+    fn resolve_addr(&self) -> Result<SocketAddr> {
+        if let Some(addr) = self.cached_addr {
+            return Ok(addr);
+        }
+        (self.host.as_str(), self.port)
             .to_socket_addrs()
             .map_err(|e| Error::Network(e.to_string()))?
             .next()
-            .ok_or_else(|| Error::Network("no resolved address".into()))?;
+            .ok_or_else(|| Error::Network("no resolved address".into()))
+    }
+
+    fn connect(&self, timeout: Duration) -> Result<BufReader<TcpStream>> {
+        let addr = self.resolve_addr()?;
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| Error::Network(e.to_string()))?;
         stream.set_read_timeout(Some(timeout)).map_err(|e| Error::Network(e.to_string()))?;
         stream.set_write_timeout(Some(timeout)).map_err(|e| Error::Network(e.to_string()))?;
         let _ = stream.set_nodelay(true);
-        Ok(stream)
+        Ok(BufReader::with_capacity(READER_CAPACITY, stream))
     }
 
-    fn build_payload(&self, messages: &[ChatMessage], opts: &GenerateOptions, stream: bool) -> Value {
-        let mut body = json!({
-            "messages": messages,
-            "stream": stream,
-        });
-        if let Some(m) = &opts.model {
-            body["model"] = json!(m);
-        }
-        if let Some(t) = opts.temperature {
-            body["temperature"] = json!(t);
-        }
-        if let Some(tp) = opts.top_p {
-            body["top_p"] = json!(tp);
-        }
-        if let Some(tk) = opts.top_k {
-            body["top_k"] = json!(tk);
-        }
-        if let Some(mt) = opts.max_tokens {
-            body["max_tokens"] = json!(mt);
-        }
-        if let Some(seed) = opts.seed {
-            body["seed"] = json!(seed);
-        }
-        if !opts.stop.is_empty() {
-            body["stop"] = json!(opts.stop);
-        }
-        if let Some(cp) = opts.cache_prompt {
-            body["cache_prompt"] = json!(cp);
-        }
-        if let Some(slot) = opts.slot_id {
-            body["id_slot"] = json!(slot);
-        }
-        if let Some(r) = opts.reasoning {
-            body["chat_template_kwargs"] = json!({ "enable_thinking": r });
-        }
-        body
+    fn serialize_payload(&self, messages: &[ChatMessage], opts: &GenerateOptions, stream: bool) -> Result<String> {
+        let payload = ChatRequestPayload {
+            messages,
+            stream,
+            model: opts.model.as_deref(),
+            temperature: opts.temperature,
+            top_p: opts.top_p,
+            top_k: opts.top_k,
+            max_tokens: opts.max_tokens,
+            seed: opts.seed,
+            stop: &opts.stop,
+            cache_prompt: opts.cache_prompt,
+            id_slot: opts.slot_id,
+            chat_template_kwargs: opts.reasoning.map(|r| ChatTemplateKwargs { enable_thinking: r }),
+        };
+        serde_json::to_string(&payload).map_err(|e| Error::Json(e.to_string()))
     }
 
-    fn send_post(&self, path: &str, body_str: &str, opts: &GenerateOptions) -> Result<HttpResponse> {
-        let total_timeout = opts.timeout.unwrap_or(self.default_timeout);
-        let deadline = Instant::now() + total_timeout;
-        let mut stream = self.connect(total_timeout)?;
-        // Short read timeout enables responsive CancelToken checks during stalled reads.
-        let poll_timeout = Duration::from_millis(150).min(total_timeout);
-        let _ = stream.set_read_timeout(Some(poll_timeout));
-
-        let mut req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
-            self.host,
-            self.port,
-            body_str.len()
-        );
+    fn build_http_request(&self, path: &str, body_str: &str, opts: &GenerateOptions) -> String {
+        let mut req = String::with_capacity(256 + body_str.len());
+        if self.host.contains(':') {
+            let _ = write!(
+                req,
+                "POST {path} HTTP/1.1\r\nHost: [{}]:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\nAccept-Encoding: identity\r\n",
+                self.host,
+                self.port,
+                body_str.len()
+            );
+        } else {
+            let _ = write!(
+                req,
+                "POST {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\nAccept-Encoding: identity\r\n",
+                self.host,
+                self.port,
+                body_str.len()
+            );
+        }
         if let Some(key) = &self.api_key {
-            req.push_str(&format!("Authorization: Bearer {key}\r\n"));
+            let _ = write!(req, "Authorization: Bearer {key}\r\n");
         }
         if let Some(slot) = opts.slot_id {
-            req.push_str(&format!("X-AssistLexFlow-Slot: {slot}\r\n"));
+            let _ = write!(req, "X-AssistLexFlow-Slot: {slot}\r\n");
         }
         if let Some(r) = opts.reasoning {
-            req.push_str(&format!("X-AssistLexFlow-Reasoning: {}\r\n", if r { "on" } else { "off" }));
+            let _ = write!(req, "X-AssistLexFlow-Reasoning: {}\r\n", if r { "on" } else { "off" });
         }
         if let Some(p) = opts.sampling_profile {
             let s = match p {
@@ -222,39 +453,99 @@ impl Client {
                 SamplingProfile::Balanced => "balanced",
                 SamplingProfile::VoiceFast => "voice_fast",
             };
-            req.push_str(&format!("X-AssistLexFlow-Profile: {s}\r\n"));
+            let _ = write!(req, "X-AssistLexFlow-Profile: {s}\r\n");
         }
         req.push_str("\r\n");
-        stream.write_all(req.as_bytes()).map_err(|e| Error::Network(e.to_string()))?;
-        stream.write_all(body_str.as_bytes()).map_err(|e| Error::Network(e.to_string()))?;
-        stream.flush().map_err(|e| Error::Network(e.to_string()))?;
+        req.push_str(body_str);
+        req
+    }
 
-        let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        read_line_cancelable(&mut reader, &mut status_line, opts.cancel.as_ref(), deadline)?;
-        let status: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| Error::Network(format!("invalid HTTP status line: {status_line:?}")))?;
-        let mut is_chunked = false;
-        let mut content_length: Option<usize> = None;
+    fn send_post(&self, path: &str, body_str: &str, opts: &GenerateOptions) -> Result<HttpResponse> {
+        let total_timeout = opts.timeout.unwrap_or(self.default_timeout);
+        let deadline = Instant::now() + total_timeout;
+        let raw_req = self.build_http_request(path, body_str, opts);
+        let read_timeout = if opts.cancel.is_some() {
+            Duration::from_millis(25).min(total_timeout)
+        } else {
+            total_timeout
+        };
+
+        let mut pooled = self.pool.take();
+        let mut status_line = String::with_capacity(64);
+        let mut header_line = String::with_capacity(128);
+
         loop {
-            let mut line = String::new();
-            let n = read_line_cancelable(&mut reader, &mut line, opts.cancel.as_ref(), deadline)?;
-            if n == 0 || line == "\r\n" || line == "\n" {
-                break;
-            }
-            let lower = line.to_ascii_lowercase();
-            if let Some(val) = lower.strip_prefix("transfer-encoding:") {
-                if val.contains("chunked") {
-                    is_chunked = true;
+            let from_pool = pooled.is_some();
+            let mut reader = match pooled.take() {
+                Some(r) => r,
+                None => self.connect(total_timeout)?,
+            };
+            let _ = reader.get_ref().set_read_timeout(Some(read_timeout));
+            let _ = reader.get_ref().set_write_timeout(Some(total_timeout));
+
+            if let Err(e) = reader.get_mut().write_all(raw_req.as_bytes()) {
+                if from_pool && !opts.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+                    continue;
                 }
-            } else if let Some(val) = lower.strip_prefix("content-length:") {
-                content_length = val.trim().parse::<usize>().ok();
+                return Err(Error::Network(e.to_string()));
             }
+
+            let status_read = read_line_cancelable(&mut reader, &mut status_line, opts.cancel.as_ref(), deadline);
+            match status_read {
+                Ok(0) if from_pool => {
+                    // Server closed idle keep-alive socket before replying; retry once on fresh connection.
+                    continue;
+                }
+                Err(Error::Network(_)) if from_pool => {
+                    continue;
+                }
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+
+            let mut parts = status_line.split_whitespace();
+            let version = parts.next().unwrap_or("");
+            let status: u16 = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| Error::Network(format!("invalid HTTP status line: {status_line:?}")))?;
+
+            let mut is_chunked = false;
+            let mut content_length: Option<usize> = None;
+            let mut server_close = version.eq_ignore_ascii_case("HTTP/1.0");
+            loop {
+                let n = read_line_cancelable(&mut reader, &mut header_line, opts.cancel.as_ref(), deadline)?;
+                if n == 0 || header_line == "\r\n" || header_line == "\n" {
+                    break;
+                }
+                let trimmed = header_line.trim_end_matches(['\r', '\n']);
+                if let Some((name, val)) = trimmed.split_once(':') {
+                    let name = name.trim();
+                    let val = val.trim();
+                    if name.eq_ignore_ascii_case("transfer-encoding") {
+                        if contains_ascii_icase(val, "chunked") {
+                            is_chunked = true;
+                        }
+                    } else if name.eq_ignore_ascii_case("content-length") {
+                        content_length = val.parse::<usize>().ok();
+                    } else if name.eq_ignore_ascii_case("connection") {
+                        if contains_ascii_icase(val, "close") {
+                            server_close = true;
+                        } else if contains_ascii_icase(val, "keep-alive") {
+                            server_close = false;
+                        }
+                    }
+                }
+            }
+            return Ok(HttpResponse {
+                status,
+                is_chunked,
+                content_length,
+                server_close,
+                reader,
+                deadline,
+            });
         }
-        Ok(HttpResponse { status, is_chunked, content_length, reader, deadline })
     }
 
     pub fn generate(&self, messages: &[ChatMessage], opts: &GenerateOptions) -> Result<GenerateResponse> {
@@ -262,8 +553,7 @@ impl Client {
             return Err(Error::Cancelled("cancelled before request".into()));
         }
         let started = Instant::now();
-        let payload = self.build_payload(messages, opts, false);
-        let body_str = serde_json::to_string(&payload).map_err(|e| Error::Json(e.to_string()))?;
+        let body_str = self.serialize_payload(messages, opts, false)?;
         let path = format!("{}/chat/completions", self.prefix);
         let mut res = self.send_post(&path, &body_str, opts)?;
 
@@ -274,34 +564,38 @@ impl Client {
             opts.cancel.as_ref(),
             res.deadline,
         )?;
-        let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+        if !res.server_close && (res.is_chunked || res.content_length.is_some()) {
+            self.pool.put(res.reader);
+        }
+
+        let raw = String::from_utf8_lossy(&raw_bytes);
         if !(200..300).contains(&res.status) {
             return Err(classify_http_error(res.status, &raw));
         }
 
-        let val: Value = serde_json::from_str(&raw).map_err(|e| Error::Json(e.to_string()))?;
-        let choice = val
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first());
-        let content = choice
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let reasoning_content = choice
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("reasoning_content"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let mut tel = extract_telemetry(&val, started.elapsed().as_secs_f64() * 1000.0);
+        let parsed: RawCompletionResponse<'_> =
+            serde_json::from_str(&raw).map_err(|e| Error::Json(e.to_string()))?;
+        let choice = parsed.choices.and_then(|c| c.0);
+        let (content, reasoning_content, finish_reason) = match choice {
+            Some(c) => {
+                let (content, reasoning) = match c.message {
+                    Some(m) => (
+                        m.content.map(Cow::into_owned).unwrap_or_default(),
+                        m.reasoning_content.map(Cow::into_owned).unwrap_or_default(),
+                    ),
+                    None => (String::new(), String::new()),
+                };
+                (content, reasoning, c.finish_reason.map(Cow::into_owned))
+            }
+            None => (String::new(), String::new(), None),
+        };
+        let mut tel = extract_telemetry(
+            parsed.usage.as_ref(),
+            parsed.timings.as_ref(),
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
         if tel.finish_reason.is_none() {
-            tel.finish_reason = choice
-                .and_then(|c| c.get("finish_reason"))
-                .and_then(|v| v.as_str())
-                .map(String::from);
+            tel.finish_reason = finish_reason;
         }
         Ok(GenerateResponse { content, reasoning_content, telemetry: tel })
     }
@@ -319,15 +613,14 @@ impl Client {
             return Err(Error::Cancelled("cancelled before request".into()));
         }
         let started = Instant::now();
-        let payload = self.build_payload(messages, opts, true);
-        let body_str = serde_json::to_string(&payload).map_err(|e| Error::Json(e.to_string()))?;
+        let body_str = self.serialize_payload(messages, opts, true)?;
         let path = format!("{}/chat/completions", self.prefix);
         let mut res = self.send_post(&path, &body_str, opts)?;
 
         if !(200..300).contains(&res.status) {
             let raw_bytes = read_http_body(&mut res.reader, res.is_chunked, res.content_length, opts.cancel.as_ref(), res.deadline)
                 .unwrap_or_default();
-            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+            let raw = String::from_utf8_lossy(&raw_bytes);
             return Err(classify_http_error(res.status, &raw));
         }
 
@@ -336,73 +629,96 @@ impl Client {
         let mut ttft_ms: Option<f64> = None;
         let mut last_tel = GenerationTelemetry::default();
         let mut saw_done = false;
-        let mut body_reader = HttpBodyLineReader::new(&mut res.reader, res.is_chunked, opts.cancel.as_ref(), res.deadline);
+        let can_pool;
+        {
+            let mut body_reader = HttpBodyLineReader::new(
+                &mut res.reader,
+                res.is_chunked,
+                opts.cancel.as_ref(),
+                res.deadline,
+            );
 
-        while let Some(line) = body_reader.next_line()? {
-            let trimmed = line.trim();
-            if !trimmed.starts_with("data:") {
-                continue;
-            }
-            let data = trimmed[5..].trim();
-            if data == "[DONE]" {
-                saw_done = true;
-                break;
-            }
-            let val: Value = match serde_json::from_str(data) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let choice = val
-                .get("choices")
-                .and_then(|c| c.as_array())
-                .and_then(|a| a.first());
-            let delta = choice
-                .and_then(|c| c.get("delta"))
-                .and_then(|d| d.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let rdelta = choice
-                .and_then(|c| c.get("delta"))
-                .and_then(|d| d.get("reasoning_content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if (!delta.is_empty() || !rdelta.is_empty()) && ttft_ms.is_none() {
-                ttft_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-            }
-            content.push_str(delta);
-            reasoning_content.push_str(rdelta);
-
-            let extracted = extract_telemetry(&val, started.elapsed().as_secs_f64() * 1000.0);
-            if extracted.prompt_tokens.is_some()
-                || extracted.completion_tokens.is_some()
-                || extracted.tokens_per_sec.is_some()
-            {
-                last_tel = extracted;
-            }
-            if let Some(fr) = choice
-                .and_then(|c| c.get("finish_reason"))
-                .and_then(|v| v.as_str())
-            {
-                last_tel.finish_reason = Some(fr.to_string());
-            }
-
-            if !delta.is_empty() || !rdelta.is_empty() {
-                let chunk = StreamChunk {
-                    delta: delta.to_string(),
-                    reasoning_delta: rdelta.to_string(),
-                    done: false,
-                    telemetry: None,
+            while let Some(line) = body_reader.next_line()? {
+                let trimmed = line.trim();
+                let Some(rest) = trimmed.strip_prefix("data:") else {
+                    continue;
                 };
-                if !on_chunk(&chunk) {
-                    return Err(Error::Cancelled("stream stopped by callback".into()));
+                let data = rest.trim();
+                if data == "[DONE]" {
+                    saw_done = true;
+                    break;
+                }
+                let frame: RawStreamFrame<'_> = match serde_json::from_str(data) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let choice = frame.choices.and_then(|c| c.0);
+                let (delta_cow, rdelta_cow, finish_reason) = match choice {
+                    Some(c) => {
+                        let (d, rd) = match c.delta {
+                            Some(m) => (m.content, m.reasoning_content),
+                            None => (None, None),
+                        };
+                        (d, rd, c.finish_reason)
+                    }
+                    None => (None, None, None),
+                };
+                let has_delta = delta_cow.as_deref().is_some_and(|s| !s.is_empty())
+                    || rdelta_cow.as_deref().is_some_and(|s| !s.is_empty());
+
+                if has_delta && ttft_ms.is_none() {
+                    ttft_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                }
+                if let Some(ref d) = delta_cow {
+                    content.push_str(d);
+                }
+                if let Some(ref rd) = rdelta_cow {
+                    reasoning_content.push_str(rd);
+                }
+
+                if frame.usage.is_some() || frame.timings.is_some() {
+                    let extracted = extract_telemetry(
+                        frame.usage.as_ref(),
+                        frame.timings.as_ref(),
+                        started.elapsed().as_secs_f64() * 1000.0,
+                    );
+                    if extracted.prompt_tokens.is_some()
+                        || extracted.completion_tokens.is_some()
+                        || extracted.tokens_per_sec.is_some()
+                    {
+                        last_tel = extracted;
+                    }
+                }
+                if let Some(fr) = finish_reason {
+                    last_tel.finish_reason = Some(fr.into_owned());
+                }
+
+                if has_delta {
+                    let chunk = StreamChunk {
+                        delta: delta_cow.map(Cow::into_owned).unwrap_or_default(),
+                        reasoning_delta: rdelta_cow.map(Cow::into_owned).unwrap_or_default(),
+                        done: false,
+                        telemetry: None,
+                    };
+                    if !on_chunk(&chunk) {
+                        return Err(Error::Cancelled("stream stopped by callback".into()));
+                    }
                 }
             }
+
+            can_pool = saw_done
+                && !res.server_close
+                && res.is_chunked
+                && body_reader.try_drain_chunked_eof();
         }
 
         if !saw_done {
             return Err(Error::Network(
                 "stream ended unexpectedly before [DONE]".into(),
             ));
+        }
+        if can_pool {
+            self.pool.put(res.reader);
         }
 
         last_tel.ttft_ms = last_tel.ttft_ms.or(ttft_ms);
@@ -534,6 +850,18 @@ impl<'a> ChatSession<'a> {
     }
 }
 
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn is_timeout_err(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock
 }
@@ -592,8 +920,9 @@ fn read_http_body(
     deadline: Instant,
 ) -> Result<Vec<u8>> {
     if is_chunked {
-        let mut out = Vec::new();
-        let mut size_line = String::new();
+        let mut out = Vec::with_capacity(4096);
+        let mut size_line = String::with_capacity(32);
+        let mut crlf = String::with_capacity(8);
         loop {
             let n = read_line_cancelable(reader, &mut size_line, cancel, deadline)?;
             if n == 0 {
@@ -603,10 +932,9 @@ fn read_http_body(
             let chunk_len = usize::from_str_radix(hex, 16)
                 .map_err(|_| Error::Network(format!("invalid chunk size: {hex:?}")))?;
             if chunk_len == 0 {
-                let mut trailer = String::new();
                 loop {
-                    let tn = read_line_cancelable(reader, &mut trailer, cancel, deadline)?;
-                    if tn == 0 || trailer == "\r\n" || trailer == "\n" {
+                    let tn = read_line_cancelable(reader, &mut crlf, cancel, deadline)?;
+                    if tn == 0 || crlf == "\r\n" || crlf == "\n" {
                         break;
                     }
                 }
@@ -615,7 +943,6 @@ fn read_http_body(
             let start = out.len();
             out.resize(start + chunk_len, 0);
             read_exact_cancelable(reader, &mut out[start..], cancel, deadline)?;
-            let mut crlf = String::new();
             let _ = read_line_cancelable(reader, &mut crlf, cancel, deadline)?;
         }
         return Ok(out);
@@ -627,8 +954,8 @@ fn read_http_body(
         return Ok(out);
     }
 
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
+    let mut out = Vec::with_capacity(4096);
+    let mut buf = [0u8; 8192];
     loop {
         check_cancel_deadline(cancel, deadline)?;
         match reader.read(&mut buf) {
@@ -647,6 +974,9 @@ struct HttpBodyLineReader<'a> {
     cancel: Option<&'a CancelToken>,
     deadline: Instant,
     pending: Vec<u8>,
+    pending_pos: usize,
+    line_buf: String,
+    scratch: String,
     eof: bool,
 }
 
@@ -662,48 +992,132 @@ impl<'a> HttpBodyLineReader<'a> {
             is_chunked,
             cancel,
             deadline,
-            pending: Vec::new(),
+            pending: if is_chunked { Vec::with_capacity(4096) } else { Vec::new() },
+            pending_pos: 0,
+            line_buf: String::with_capacity(512),
+            scratch: String::with_capacity(32),
             eof: false,
         }
     }
 
-    fn next_line(&mut self) -> Result<Option<String>> {
+    fn compact_pending(&mut self) {
+        if self.pending_pos == 0 {
+            return;
+        }
+        if self.pending_pos >= self.pending.len() {
+            self.pending.clear();
+            self.pending_pos = 0;
+        } else if self.pending_pos >= 4096 {
+            let rem = self.pending.len() - self.pending_pos;
+            self.pending.copy_within(self.pending_pos.., 0);
+            self.pending.truncate(rem);
+            self.pending_pos = 0;
+        }
+    }
+
+    fn copy_slice_to_line_buf(&mut self, start: usize, end: usize) {
+        self.line_buf.clear();
+        let slice = &self.pending[start..end];
+        match std::str::from_utf8(slice) {
+            Ok(s) => self.line_buf.push_str(s),
+            Err(_) => self.line_buf.push_str(&String::from_utf8_lossy(slice)),
+        }
+    }
+
+    fn next_line(&mut self) -> Result<Option<&str>> {
         if !self.is_chunked {
-            let mut line = String::new();
-            let n = read_line_cancelable(self.reader, &mut line, self.cancel, self.deadline)?;
-            return Ok(if n == 0 { None } else { Some(line) });
+            let n = read_line_cancelable(self.reader, &mut self.line_buf, self.cancel, self.deadline)?;
+            return Ok(if n == 0 { None } else { Some(self.line_buf.as_str()) });
         }
 
         loop {
-            if let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = self.pending.drain(..=pos).collect();
-                return Ok(Some(String::from_utf8_lossy(&line_bytes).into_owned()));
+            if let Some(rel) = self.pending[self.pending_pos..].iter().position(|&b| b == b'\n') {
+                let start = self.pending_pos;
+                let end = start + rel + 1;
+                self.pending_pos = end;
+                self.copy_slice_to_line_buf(start, end);
+                self.compact_pending();
+                return Ok(Some(self.line_buf.as_str()));
             }
             if self.eof {
-                if self.pending.is_empty() {
+                if self.pending_pos >= self.pending.len() {
                     return Ok(None);
                 }
-                let rem: Vec<u8> = std::mem::take(&mut self.pending);
-                return Ok(Some(String::from_utf8_lossy(&rem).into_owned()));
+                let start = self.pending_pos;
+                let end = self.pending.len();
+                self.pending_pos = end;
+                self.copy_slice_to_line_buf(start, end);
+                self.pending.clear();
+                self.pending_pos = 0;
+                return Ok(Some(self.line_buf.as_str()));
             }
 
-            let mut size_line = String::new();
-            let n = read_line_cancelable(self.reader, &mut size_line, self.cancel, self.deadline)?;
+            let n = read_line_cancelable(self.reader, &mut self.scratch, self.cancel, self.deadline)?;
             if n == 0 {
                 return Err(Error::Network("unexpected EOF in chunked SSE stream".into()));
             }
-            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let hex = self.scratch.split(';').next().unwrap_or("").trim();
             let chunk_len = usize::from_str_radix(hex, 16)
                 .map_err(|_| Error::Network(format!("invalid SSE chunk size: {hex:?}")))?;
             if chunk_len == 0 {
                 self.eof = true;
+                // Consume chunked trailers / final CRLF so keep-alive socket stays clean.
+                loop {
+                    let tn = read_line_cancelable(self.reader, &mut self.scratch, self.cancel, self.deadline)?;
+                    if tn == 0 || self.scratch == "\r\n" || self.scratch == "\n" {
+                        break;
+                    }
+                }
                 continue;
             }
+            self.compact_pending();
             let start = self.pending.len();
             self.pending.resize(start + chunk_len, 0);
             read_exact_cancelable(self.reader, &mut self.pending[start..], self.cancel, self.deadline)?;
-            let mut crlf = String::new();
-            let _ = read_line_cancelable(self.reader, &mut crlf, self.cancel, self.deadline)?;
+            let _ = read_line_cancelable(self.reader, &mut self.scratch, self.cancel, self.deadline)?;
+        }
+    }
+
+    /// Attempts to finish the HTTP chunked framing after `[DONE]` so the socket can be reused
+    /// in the keep-alive pool. Only returns `true` if the `0\r\n\r\n` terminator is cleanly consumed.
+    fn try_drain_chunked_eof(&mut self) -> bool {
+        if !self.is_chunked {
+            return false;
+        }
+        if self.eof {
+            return true;
+        }
+        // Only drain if remaining pending bytes are whitespace/empty and zero-chunk arrives promptly.
+        if self.pending_pos < self.pending.len()
+            && self.pending[self.pending_pos..].iter().any(|&b| !b.is_ascii_whitespace())
+        {
+            return false;
+        }
+        self.pending.clear();
+        self.pending_pos = 0;
+        let short = Duration::from_millis(15);
+        let _ = self.reader.get_ref().set_read_timeout(Some(short));
+        let quick_deadline = Instant::now() + short;
+        let Ok(n) = read_line_cancelable(self.reader, &mut self.scratch, self.cancel, quick_deadline) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        let hex = self.scratch.split(';').next().unwrap_or("").trim();
+        if usize::from_str_radix(hex, 16) != Ok(0) {
+            return false;
+        }
+        loop {
+            match read_line_cancelable(self.reader, &mut self.scratch, self.cancel, quick_deadline) {
+                Ok(0) => return false,
+                Ok(_) if self.scratch == "\r\n" || self.scratch == "\n" => {
+                    self.eof = true;
+                    return true;
+                }
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
         }
     }
 }
@@ -722,25 +1136,19 @@ fn classify_http_error(status: u16, body: &str) -> Error {
     }
 }
 
-fn extract_telemetry(val: &Value, total_ms: f64) -> GenerationTelemetry {
-    let usage = val.get("usage");
-    let timings = val.get("timings");
-    let prompt_tokens = usage.and_then(|u| u.get("prompt_tokens")).and_then(|v| v.as_u64());
-    let completion_tokens = usage.and_then(|u| u.get("completion_tokens")).and_then(|v| v.as_u64());
+fn extract_telemetry(
+    usage: Option<&RawUsage>,
+    timings: Option<&RawTimings>,
+    total_ms: f64,
+) -> GenerationTelemetry {
+    let prompt_tokens = usage.and_then(|u| u.prompt_tokens);
+    let completion_tokens = usage.and_then(|u| u.completion_tokens);
     let cached_tokens = timings
-        .and_then(|t| t.get("cache_n"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .and_then(|u| u.get("prompt_tokens_details"))
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(|v| v.as_u64())
-        });
-    let prefill_ms = timings.and_then(|t| t.get("prompt_ms")).and_then(|v| v.as_f64());
-    let decode_ms = timings.and_then(|t| t.get("predicted_ms")).and_then(|v| v.as_f64());
-    let tokens_per_sec = timings
-        .and_then(|t| t.get("predicted_per_second"))
-        .and_then(|v| v.as_f64());
+        .and_then(|t| t.cache_n)
+        .or_else(|| usage.and_then(|u| u.prompt_tokens_details.as_ref()).and_then(|d| d.cached_tokens));
+    let prefill_ms = timings.and_then(|t| t.prompt_ms);
+    let decode_ms = timings.and_then(|t| t.predicted_ms);
+    let tokens_per_sec = timings.and_then(|t| t.predicted_per_second);
     GenerationTelemetry {
         ttft_ms: prefill_ms,
         prefill_ms,
