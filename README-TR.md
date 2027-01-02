@@ -79,7 +79,7 @@ with alf.LocalServer(alf.ServerConfig(model="data/models/Qwen3.5-2B-Q4_K_S.gguf"
         print("Relay hazır:", relay.base_url)
 ```
 
-**Node.js 18+ / TypeScript:**
+**Node.js 18+ / TypeScript (async-first N-API):**
 
 ```js
 import { capabilities, recommendModel, RequestOptimizer, RelayServer, LocalServer } from 'assistlexflow';
@@ -89,6 +89,11 @@ console.log(capabilities(), recommendModel());
 const opt = new RequestOptimizer({ compactAllToolJson: true, ensureCachePrompt: true, samplingProfile: 'balanced' });
 const { body, stats } = opt.optimize({ model: 'local', messages: [{ role: 'user', content: 'Merhaba' }] });
 opt.close();
+
+await using srv = new LocalServer({ model: 'data/models/Qwen3.5-2B-Q4_K_S.gguf', autoScale: true, autoProvisionServer: true });
+await srv.start();
+await srv.waitReady();
+console.log('Aktif arka uç:', srv.activeBackend);
 ```
 
 **C++20:**

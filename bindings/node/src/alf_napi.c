@@ -837,68 +837,42 @@ static napi_value js_server_start(napi_env env, napi_callback_info info) {
     return queue_alf_async(env, w, "assistlexflow:serverStart", args[0]);
 }
 
-static napi_value js_server_wait_ready(napi_env env, napi_callback_info info) {
+static napi_value queue_server_timeout_op(
+    napi_env env,
+    napi_callback_info info,
+    alf_async_op_t op,
+    uint32_t default_timeout_ms,
+    const char * label
+) {
     size_t argc = 2;
     napi_value args[2] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
-    uint32_t timeout_ms = 300000;
+    uint32_t timeout_ms = default_timeout_ms;
     if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
     alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
     if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
-    w->op = ALF_ASYNC_SERVER_WAIT_READY;
+    w->op = op;
     w->handle = srv;
     w->u32_arg = timeout_ms;
-    return queue_alf_async(env, w, "assistlexflow:serverWaitReady", args[0]);
+    return queue_alf_async(env, w, label, args[0]);
+}
+
+static napi_value js_server_wait_ready(napi_env env, napi_callback_info info) {
+    return queue_server_timeout_op(env, info, ALF_ASYNC_SERVER_WAIT_READY, 300000, "assistlexflow:serverWaitReady");
 }
 
 static napi_value js_server_stop(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = {NULL};
-    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
-    if (!srv) return NULL;
-    uint32_t timeout_ms = 10000;
-    if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
-    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
-    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
-    w->op = ALF_ASYNC_SERVER_STOP;
-    w->handle = srv;
-    w->u32_arg = timeout_ms;
-    return queue_alf_async(env, w, "assistlexflow:serverStop", args[0]);
+    return queue_server_timeout_op(env, info, ALF_ASYNC_SERVER_STOP, 10000, "assistlexflow:serverStop");
 }
 
 static napi_value js_server_unload(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = {NULL};
-    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
-    if (!srv) return NULL;
-    uint32_t timeout_ms = 10000;
-    if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
-    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
-    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
-    w->op = ALF_ASYNC_SERVER_UNLOAD;
-    w->handle = srv;
-    w->u32_arg = timeout_ms;
-    return queue_alf_async(env, w, "assistlexflow:serverUnload", args[0]);
+    return queue_server_timeout_op(env, info, ALF_ASYNC_SERVER_UNLOAD, 10000, "assistlexflow:serverUnload");
 }
 
 static napi_value js_server_ensure_loaded(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value args[2] = {NULL};
-    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
-    if (!srv) return NULL;
-    uint32_t timeout_ms = 300000;
-    if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
-    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
-    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
-    w->op = ALF_ASYNC_SERVER_ENSURE_LOADED;
-    w->handle = srv;
-    w->u32_arg = timeout_ms;
-    return queue_alf_async(env, w, "assistlexflow:serverEnsureLoaded", args[0]);
+    return queue_server_timeout_op(env, info, ALF_ASYNC_SERVER_ENSURE_LOADED, 300000, "assistlexflow:serverEnsureLoaded");
 }
 
 static napi_value js_server_switch_model(napi_env env, napi_callback_info info) {

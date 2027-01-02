@@ -30,6 +30,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - Guarded native error paths, cancellation, callback lifetime, relay restarts and concurrent handle access. Added offline cache and cross-language layout checks.
+- Deduplicated Node.js N-API server timeout async handlers (`queue_server_timeout_op`) and aligned `README-TR.md` async `LocalServer` example with `README.md`.
 
 ## [1.1.1] - 2027-01-01
 
