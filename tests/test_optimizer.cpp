@@ -513,3 +513,96 @@ ALF_TEST(optimizer_does_not_retain_removed_whitespace) {
     ALF_CHECK_EQ(result.body, R"({"messages":[{"role":"system","content":"hello"}]})");
     ALF_CHECK(result.body.capacity() < 1024);
 }
+
+ALF_TEST(optimizer_lazy_scan_handles_escapes_json_guard_and_metadata_fast_path) {
+    // 1. Metadata-only fast path still rejects malformed messages JSON
+    {
+        OptimizationConfig meta_cfg;
+        meta_cfg.ensure_cache_prompt = true;
+        meta_cfg.default_slot_id = 1;
+        RequestOptimizer meta_opt(meta_cfg);
+
+        const std::string bad_msgs = R"({"messages":[{"role":"user","content":"unterminated}],"model":"local"})";
+        const auto bad_res = meta_opt.optimize(bad_msgs);
+        ALF_CHECK(!bad_res.modified);
+        ALF_CHECK_EQ(bad_res.body, bad_msgs);
+
+        const std::string ok_msgs = R"({"messages":[{"role":"user","content":"hello world"}],"model":"local"})";
+        const auto ok_res = meta_opt.optimize(ok_msgs);
+        ALF_CHECK(ok_res.modified);
+        ALF_CHECK(ok_res.stats.cache_prompt_injected);
+        ALF_CHECK(ok_res.stats.slot_assigned);
+    }
+
+    // 2. Escaped tool arguments + escaped tool output + non-compacted JSON whitespace guard
+    {
+        nlohmann::json req = {
+            {"messages", {
+                {
+                    {"role", "assistant"},
+                    {"tool_calls", {{
+                        {"id", "c1"},
+                        {"type", "function"},
+                        {"function", {
+                            {"name", "lookup"},
+                            {"arguments", "{ \"q\": \"line1\\nline2 \\\"quoted\\\"\" }"},
+                        }},
+                    }}},
+                },
+                {
+                    {"role", "tool"},
+                    {"tool_call_id", "c1"},
+                    {"content", "{ \"msg\": \"satir1\\nsatir2\",   \"n\": 42 }"},
+                },
+                {
+                    {"role", "assistant"},
+                    {"tool_calls", {{
+                        {"id", "c2"},
+                        {"type", "function"},
+                        {"function", {{"name", "other"}, {"arguments", "{}"}}},
+                    }}},
+                },
+                {
+                    {"role", "tool"},
+                    {"tool_call_id", "c2"},
+                    {"content", "{\n  \"keep_json\":   true\n}"},
+                },
+            }},
+        };
+
+        OptimizationConfig cfg;
+        cfg.compact_tools.insert("lookup");
+        cfg.compact_tool_arguments = true;
+        cfg.normalize_text_whitespace = true;
+        RequestOptimizer opt(cfg);
+
+        const auto res = opt.optimize(req.dump());
+        ALF_CHECK(res.modified);
+        ALF_CHECK_EQ(res.stats.tool_arguments_compacted, 1u);
+        ALF_CHECK_EQ(res.stats.tool_outputs_compacted, 1u);
+        ALF_CHECK_EQ(res.stats.whitespace_normalized, 0u);
+        const auto parsed = nlohmann::json::parse(res.body);
+        ALF_CHECK_EQ(
+            parsed["messages"][0]["tool_calls"][0]["function"]["arguments"].get<std::string>(),
+            "{\"q\":\"line1\\nline2 \\\"quoted\\\"\"}");
+        ALF_CHECK_EQ(
+            parsed["messages"][1]["content"].get<std::string>(),
+            "{\"msg\":\"satir1\\nsatir2\",\"n\":42}");
+        // Unconfigured tool containing valid JSON must NOT be mutated by whitespace normalization.
+        ALF_CHECK_EQ(
+            parsed["messages"][3]["content"].get<std::string>(),
+            "{\n  \"keep_json\":   true\n}");
+    }
+
+    // 3. Large object (>16 keys) with escaped duplicate key rejected by SmallKeySet
+    {
+        std::string obj = "{";
+        for (int i = 0; i < 20; ++i) {
+            if (i > 0) obj += ",";
+            obj += "\"k" + std::to_string(i) + "\":" + std::to_string(i);
+        }
+        // \u006b0 == "k0" (escaped duplicate of key 0)
+        obj += R"(,"\u006b0":999})";
+        ALF_CHECK(!RequestOptimizer::minify_strict_json(obj).has_value());
+    }
+}

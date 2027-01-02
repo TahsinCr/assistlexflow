@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -83,7 +84,7 @@ public:
 
     void update(const std::uint8_t * data, std::size_t len) {
         total_bytes_ += len;
-        while (len > 0) {
+        if (buf_len_ > 0) {
             const std::size_t take = std::min<std::size_t>(64 - buf_len_, len);
             std::memcpy(buf_.data() + buf_len_, data, take);
             buf_len_ += take;
@@ -93,6 +94,15 @@ public:
                 compress(buf_.data());
                 buf_len_ = 0;
             }
+        }
+        while (len >= 64) {
+            compress(data);
+            data += 64;
+            len -= 64;
+        }
+        if (len > 0) {
+            std::memcpy(buf_.data(), data, len);
+            buf_len_ = len;
         }
     }
 
@@ -112,12 +122,16 @@ public:
         std::memcpy(buf_.data() + 56, len_be, 8);
         compress(buf_.data());
 
-        std::ostringstream oss;
-        oss << std::hex << std::setfill('0');
-        for (std::uint32_t word : h_) {
-            oss << std::setw(8) << word;
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out(64, '0');
+        for (std::size_t i = 0; i < 8; ++i) {
+            const std::uint32_t word = h_[i];
+            for (int nibble = 0; nibble < 8; ++nibble) {
+                out[i * 8 + static_cast<std::size_t>(nibble)] =
+                    kHex[(word >> (28 - nibble * 4)) & 0x0Fu];
+            }
         }
-        return oss.str();
+        return out;
     }
 
 private:
@@ -287,15 +301,28 @@ bool stat_file_stamp(const std::filesystem::path & path, FileStatStamp & out) {
     return true;
 }
 
+std::FILE * open_binary_read(const std::filesystem::path & path) noexcept {
+#if defined(_WIN32)
+    return _wfopen(path.wstring().c_str(), L"rb");
+#else
+    return std::fopen(path.c_str(), "rb");
+#endif
+}
+
 bool verified_sidecar_matches(
     const std::filesystem::path & model_path,
     std::string_view expected_sha256
 ) {
     FileStatStamp st;
     if (!stat_file_stamp(model_path, st)) return false;
-    std::ifstream ifs(verified_sidecar_path(model_path), std::ios::binary);
-    if (!ifs) return false;
-    const json j = json::parse(ifs, nullptr, false);
+    std::FILE * fp = open_binary_read(verified_sidecar_path(model_path));
+    if (!fp) return false;
+    char buf[512]{};
+    const std::size_t n = std::fread(buf, 1, sizeof(buf), fp);
+    const bool at_eof = (std::feof(fp) != 0 || n < sizeof(buf));
+    std::fclose(fp);
+    if (n == 0 || !at_eof) return false;
+    const json j = json::parse(std::string_view(buf, n), nullptr, false);
     if (j.is_discarded() || !j.is_object()) return false;
     if (j.value("size", std::uint64_t{0}) != st.size) return false;
     if (j.value("mtime_ns", std::int64_t{0}) != st.mtime_ns) return false;
@@ -419,41 +446,36 @@ std::filesystem::path default_runtime_dir(std::string_view version) {
     return default_cache_root() / "runtime" / safe_segment(ver);
 }
 
-std::optional<CatalogEntry> find_catalog_entry(
-    std::string_view kind,
-    std::string_view name_or_family,
-    std::string_view quant
-) {
-    const std::string raw = load_catalog_json();
+namespace {
+
+struct IndexedCatalogEntry {
+    CatalogEntry entry;
+    std::string kind_lower;
+    std::string name_lower;
+    std::string family_lower;
+    std::string quant_lower;
+};
+
+std::vector<IndexedCatalogEntry> parse_catalog_entries(std::string_view raw) {
+    std::vector<IndexedCatalogEntry> out;
     const json payload = json::parse(raw, nullptr, false);
     if (payload.is_discarded() || !payload.is_object()) {
-        return std::nullopt;
+        return out;
     }
     const auto it = payload.find("models");
     if (it == payload.end() || !it->is_array()) {
-        return std::nullopt;
+        return out;
     }
-
-    const std::string k_key = to_lower(trim(kind));
-    const std::string n_key = to_lower(trim(name_or_family));
-    const std::string q_key = to_lower(trim(quant));
-
+    out.reserve(it->size());
     for (const auto & item : *it) {
         if (!item.is_object()) continue;
-        const std::string ik = to_lower(item.value("kind", "llm"));
-        const std::string iname = to_lower(item.value("name", ""));
-        const std::string ifam = to_lower(item.value("family", ""));
-        const std::string iquant = to_lower(item.value("quant", ""));
-        if (!k_key.empty() && ik != k_key) continue;
-        if (iname != n_key && ifam != n_key) continue;
-        if (!q_key.empty() && iquant != q_key) continue;
-
         CatalogEntry e;
-        e.kind = ik;
+        e.kind = to_lower(item.value("kind", "llm"));
         e.name = item.value("name", item.value("family", ""));
         e.family = item.value("family", e.name);
         e.quant = item.value("quant", "");
         e.filename = item.value("filename", "");
+        if (e.filename.empty()) continue;
         e.url = item.value("url", "");
         e.sha256 = to_lower(item.value("sha256", ""));
         e.min_vram_mb = item.value("min_vram_mb", 0u);
@@ -462,23 +484,102 @@ std::optional<CatalogEntry> find_catalog_entry(
         e.estimated_ram_mb = item.value("estimated_ram_mb", e.min_ram_mb);
         e.max_context = item.value("max_context", item.value("recommended_context", 65536u));
         e.download_size_mb = item.value("download_size_mb", 0.0);
-        if (e.filename.empty()) continue;
-        return e;
+
+        IndexedCatalogEntry idx;
+        idx.kind_lower = e.kind;
+        idx.name_lower = to_lower(e.name);
+        idx.family_lower = to_lower(e.family);
+        idx.quant_lower = to_lower(e.quant);
+        idx.entry = std::move(e);
+        out.push_back(std::move(idx));
+    }
+    return out;
+}
+
+const std::vector<IndexedCatalogEntry> & embedded_catalog_index() {
+    static const std::vector<IndexedCatalogEntry> kEntries = []() {
+#if defined(ALF_CATALOG_EMBED_HEADER)
+        return parse_catalog_entries(
+            std::string_view(kEmbeddedModelsCatalogJson, kEmbeddedModelsCatalogJsonSize));
+#else
+        return parse_catalog_entries(R"({"schema_version":2,"default_context":65536,"models":[]})");
+#endif
+    }();
+    return kEntries;
+}
+
+std::optional<CatalogEntry> lookup_in_index(
+    const std::vector<IndexedCatalogEntry> & entries,
+    std::string_view k_key,
+    std::string_view n_key,
+    std::string_view q_key
+) {
+    for (const auto & item : entries) {
+        if (!k_key.empty() && item.kind_lower != k_key) continue;
+        if (item.name_lower != n_key && item.family_lower != n_key) continue;
+        if (!q_key.empty() && item.quant_lower != q_key) continue;
+        return item.entry;
     }
     return std::nullopt;
 }
 
+}  // namespace
+
+std::optional<CatalogEntry> find_catalog_entry(
+    std::string_view kind,
+    std::string_view name_or_family,
+    std::string_view quant
+) {
+    const std::string k_key = to_lower(trim(kind));
+    const std::string n_key = to_lower(trim(name_or_family));
+    const std::string q_key = to_lower(trim(quant));
+
+    if (const char * env_path = std::getenv("ASSISTLEXFLOW_CATALOG_PATH"); env_path && env_path[0]) {
+        const std::filesystem::path p(env_path);
+        FileStatStamp st{};
+        if (stat_file_stamp(p, st)) {
+            static std::mutex ext_mu;
+            static std::string cached_path;
+            static FileStatStamp cached_stamp{};
+            static std::vector<IndexedCatalogEntry> cached_entries;
+
+            std::lock_guard lock(ext_mu);
+            if (cached_path != env_path || cached_stamp.size != st.size ||
+                cached_stamp.mtime_ns != st.mtime_ns) {
+                std::ifstream ifs(p, std::ios::binary);
+                if (ifs) {
+                    std::ostringstream oss;
+                    oss << ifs.rdbuf();
+                    cached_entries = parse_catalog_entries(oss.str());
+                    cached_path = env_path;
+                    cached_stamp = st;
+                } else {
+                    return lookup_in_index(embedded_catalog_index(), k_key, n_key, q_key);
+                }
+            }
+            return lookup_in_index(cached_entries, k_key, n_key, q_key);
+        }
+    }
+
+    return lookup_in_index(embedded_catalog_index(), k_key, n_key, q_key);
+}
+
 std::string compute_file_sha256(const std::filesystem::path & path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) return {};
+    std::FILE * fp = open_binary_read(path);
+    if (!fp) return {};
     Sha256 hasher;
     std::vector<std::uint8_t> buf(1024 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        const auto got = static_cast<std::size_t>(ifs.gcount());
-        if (got > 0) hasher.update(buf.data(), got);
+    while (true) {
+        const std::size_t got = std::fread(buf.data(), 1, buf.size(), fp);
+        if (got > 0) {
+            hasher.update(buf.data(), got);
+        }
+        if (got < buf.size()) {
+            const bool err = (std::ferror(fp) != 0);
+            std::fclose(fp);
+            return err ? std::string{} : hasher.final_hex();
+        }
     }
-    return hasher.final_hex();
 }
 
 bool verify_file_sha256(const std::filesystem::path & path, std::string_view expected_hex) {

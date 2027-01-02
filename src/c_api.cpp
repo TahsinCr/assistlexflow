@@ -97,6 +97,7 @@ assistlexflow::SamplingProfile to_cpp_profile(int32_t p) {
 assistlexflow::OptimizationConfig to_cpp_opt(const alf_optimization_config_t & c) {
     assistlexflow::OptimizationConfig out;
     if (c.compact_tools && c.compact_tools_count > 0) {
+        out.compact_tools.reserve(c.compact_tools_count);
         for (size_t i = 0; i < c.compact_tools_count; ++i) {
             if (c.compact_tools[i]) {
                 out.compact_tools.emplace(c.compact_tools[i]);
@@ -614,12 +615,15 @@ alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, si
         set_error("server and valid output buffer are required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    const std::string url = server->impl->base_url();
-    if (url.size() + 1 > out_cap) {
+    char tmp[48]{};
+    const int n = std::snprintf(
+        tmp, sizeof(tmp), "http://127.0.0.1:%u/v1",
+        static_cast<unsigned>(server->impl->port()));
+    if (n <= 0 || static_cast<size_t>(n) + 1 > out_cap) {
         set_error("output buffer too small", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    copy_cstr(out_buf, out_cap, url);
+    std::memcpy(out_buf, tmp, static_cast<size_t>(n) + 1);
     return ALF_OK;
 } catch (...) {
     return current_error();

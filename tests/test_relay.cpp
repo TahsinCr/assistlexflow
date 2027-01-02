@@ -1,5 +1,6 @@
 #include "test_harness.hpp"
 
+#include "assistlexflow/client.hpp"
 #include "assistlexflow/relay.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -671,6 +672,125 @@ ALF_TEST(relay_forwards_props_endpoint) {
     auto r = cli.Get("/props");
     ALF_CHECK(r && r->status == 200);
     ALF_CHECK(r->body.find("65536") != std::string::npos);
+
+    relay.stop();
+    upstream.stop();
+    if (srv_thread.joinable()) srv_thread.join();
+}
+
+ALF_TEST(relay_burst_sse_ordering_and_chat_endpoint_fast_paths) {
+    using assistlexflow::ChatEndpoint;
+
+    std::atomic<int> health_calls{0};
+    httplib::Server upstream;
+    upstream.Get("/health", [&](const httplib::Request &, httplib::Response & res) {
+        if (health_calls.fetch_add(1) == 0) {
+            res.status = 503;
+            res.set_content(R"({"error":"loading"})", "application/json");
+        } else {
+            res.status = 200;
+            res.set_content(R"({"status":"ok"})", "application/json");
+        }
+    });
+    upstream.Post("/v1/chat/completions", [](const httplib::Request & req, httplib::Response & res) {
+        const auto parsed = nlohmann::json::parse(req.body, nullptr, false);
+        if (!parsed.is_object()) {
+            res.status = 400;
+            res.set_content(R"({"error":"bad json"})", "application/json");
+            return;
+        }
+        const bool want_stream = parsed.value("stream", false);
+        if (!want_stream) {
+            res.status = 200;
+            res.set_content(req.body, "application/json");
+            return;
+        }
+        const std::string mode = parsed.value("mode", "burst");
+        res.set_chunked_content_provider(
+            "text/event-stream",
+            [mode, i = 0](std::size_t, httplib::DataSink & sink) mutable -> bool {
+                if (mode == "escaped_repeat") {
+                    if (i >= 16) {
+                        static constexpr char kDone[] = "data: [DONE]\n\n";
+                        sink.write(kDone, sizeof(kDone) - 1);
+                        sink.done();
+                        return true;
+                    }
+                    const std::string line =
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Line \\\"quoted\\\" repeat block.\\n\"}}]}\n\n";
+                    ++i;
+                    return sink.write(line.data(), line.size());
+                }
+                if (i >= 64) {
+                    static constexpr char kDone[] = "data: [DONE]\n\n";
+                    sink.write(kDone, sizeof(kDone) - 1);
+                    sink.done();
+                    return true;
+                }
+                // Mix CRLF and LF single-line frames to exercise both fast and fallback SSE paths.
+                const std::string line =
+                    "data: {\"seq\":" + std::to_string(i) + ",\"choices\":[{\"delta\":{\"content\":\"t" +
+                    std::to_string(i) + "\"}}]}" + ((i % 2 == 0) ? "\r\n\r\n" : "\n\n");
+                ++i;
+                return sink.write(line.data(), line.size());
+            });
+    });
+
+    const int up_port = upstream.bind_to_any_port("127.0.0.1");
+    ALF_CHECK(up_port > 0);
+    std::thread srv_thread([&]() { upstream.listen_after_bind(); });
+
+    RelayConfig cfg;
+    cfg.upstream = "http://127.0.0.1:" + std::to_string(up_port);
+    cfg.port = 0;
+    cfg.enable_repetition_guard = true;
+    cfg.repetition_min_window = 20;
+    cfg.repetition_max_repeats = 4;
+
+    RelayServer relay(cfg);
+    relay.start();
+
+    ChatEndpoint endpoint(relay.base_url(), std::nullopt, 5000);
+    // Health transitions cleanly from 503 -> 200 on reused keep-alive client.
+    ALF_CHECK(!endpoint.health(500));
+    ALF_CHECK(endpoint.health(500));
+
+    // complete() fast-path stream flag injection (absent, true->false, already false, invalid JSON)
+    const auto c1 = endpoint.complete(R"({"messages":[{"role":"user","content":"hi"}]})");
+    ALF_CHECK_EQ(c1.status, 200);
+    ALF_CHECK_EQ(nlohmann::json::parse(c1.body)["stream"].get<bool>(), false);
+
+    const auto c2 = endpoint.complete(R"({"messages":[],"stream":true})");
+    ALF_CHECK_EQ(nlohmann::json::parse(c2.body)["stream"].get<bool>(), false);
+
+    bool threw_invalid = false;
+    try {
+        (void)endpoint.complete(R"({"messages":[bad]})");
+    } catch (const std::exception &) {
+        threw_invalid = true;
+    }
+    ALF_CHECK(threw_invalid);
+
+    // Burst 64 SSE frames through double-buffered relay + zero-copy ChatEndpoint
+    int seen = 0;
+    endpoint.stream_chat(R"({"messages":[],"mode":"burst"})", [&](std::string_view chunk) {
+        const auto j = nlohmann::json::parse(chunk);
+        ALF_CHECK_EQ(j["seq"].get<int>(), seen);
+        ++seen;
+        return true;
+    });
+    ALF_CHECK_EQ(seen, 64);
+
+    // Escaped content repetition triggers SseRepetitionGuard fast path cleanly
+    bool saw_length_finish = false;
+    endpoint.stream_chat(R"({"messages":[],"mode":"escaped_repeat"})", [&](std::string_view chunk) {
+        if (chunk.find("\"finish_reason\":\"length\"") != std::string_view::npos) {
+            saw_length_finish = true;
+        }
+        return true;
+    });
+    ALF_CHECK(saw_length_finish);
+    ALF_CHECK_EQ(relay.stats().streams_aborted_repetition, 1u);
 
     relay.stop();
     upstream.stop();

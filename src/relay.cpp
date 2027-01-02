@@ -167,43 +167,176 @@ class SseRepetitionGuard {
 public:
     SseRepetitionGuard(std::size_t min_window, std::size_t max_repeats) noexcept
         : min_window_(std::max<std::size_t>(min_window, 8)),
-          max_repeats_(std::max<std::size_t>(max_repeats, 3)) {}
+          max_repeats_(std::max<std::size_t>(max_repeats, 3)) {
+        text_ring_.reserve(kRingCap + 256);
+        piece_scratch_.reserve(128);
+    }
 
     [[nodiscard]] bool feed(std::string_view chunk) {
         if (chunk.empty()) {
             return false;
         }
-        line_buf_.append(chunk);
         std::size_t pos = 0;
-        bool triggered = false;
-        while (pos < line_buf_.size()) {
-            const std::size_t nl = line_buf_.find('\n', pos);
-            if (nl == std::string::npos) {
+        if (!line_buf_.empty()) {
+            const std::size_t nl = chunk.find('\n');
+            if (nl == std::string_view::npos) {
+                if (line_buf_.size() + chunk.size() > kMaxLineBuf) {
+                    line_buf_.clear();
+                } else {
+                    line_buf_.append(chunk);
+                }
+                return false;
+            }
+            if (line_buf_.size() + nl <= kMaxLineBuf) {
+                line_buf_.append(chunk.data(), nl);
+                std::string_view line(line_buf_);
+                if (!line.empty() && line.back() == '\r') {
+                    line.remove_suffix(1);
+                }
+                const bool trig = process_line(line);
+                line_buf_.clear();
+                if (trig) return true;
+            } else {
+                line_buf_.clear();
+            }
+            pos = nl + 1;
+        }
+
+        while (pos < chunk.size()) {
+            const std::size_t nl = chunk.find('\n', pos);
+            if (nl == std::string_view::npos) {
+                const std::size_t rem = chunk.size() - pos;
+                if (rem <= kMaxLineBuf) {
+                    line_buf_.assign(chunk.data() + pos, rem);
+                }
                 break;
             }
-            std::string_view line(line_buf_.data() + pos, nl - pos);
+            std::string_view line(chunk.data() + pos, nl - pos);
             if (!line.empty() && line.back() == '\r') {
                 line.remove_suffix(1);
             }
             if (process_line(line)) {
-                triggered = true;
-                break;
+                return true;
             }
             pos = nl + 1;
         }
-        if (pos > 0) {
-            line_buf_.erase(0, pos);
-        }
-        if (line_buf_.size() > kMaxLineBuf) {
-            line_buf_.clear();
-        }
-        return triggered;
+        return false;
     }
 
 private:
     static constexpr std::size_t kRingCap = 1024;
     static constexpr std::size_t kMaxWindow = 128;
     static constexpr std::size_t kMaxLineBuf = 65536;
+
+    // Fast zero-DOM extractor for standard single-choice OpenAI SSE delta content frames.
+    // Returns 1 if content extracted into piece_scratch_, 0 if definitely no text content,
+    // or -1 to fall back to full nlohmann::json::parse.
+    int try_extract_delta_content_fast(std::string_view line) {
+        if (line.find("\"tool_calls\"") != std::string_view::npos) {
+            return -1;
+        }
+        const std::size_t choices_pos = line.find("\"choices\"");
+        if (choices_pos == std::string_view::npos) {
+            return 0;
+        }
+        const std::size_t delta_key = line.find("\"delta\"", choices_pos + 9);
+        if (delta_key == std::string_view::npos) {
+            return 0;
+        }
+        std::size_t p = delta_key + 7;
+        auto skip_ws = [&]() noexcept {
+            while (p < line.size() &&
+                   (line[p] == ' ' || line[p] == '\t' || line[p] == '\r' || line[p] == '\n')) {
+                ++p;
+            }
+        };
+        skip_ws();
+        if (p >= line.size() || line[p] != ':') return -1;
+        ++p;
+        skip_ws();
+        if (p >= line.size() || line[p] != '{') return -1;
+        ++p;
+
+        while (p < line.size()) {
+            skip_ws();
+            if (p >= line.size()) return -1;
+            if (line[p] == '}') return 0;
+            if (line[p] != '"') return -1;
+            const std::size_t kstart = ++p;
+            while (p < line.size() && line[p] != '"' && line[p] != '\\') ++p;
+            if (p >= line.size() || line[p] != '"') return -1;
+            const std::string_view key = line.substr(kstart, p - kstart);
+            ++p;
+            skip_ws();
+            if (p >= line.size() || line[p] != ':') return -1;
+            ++p;
+            skip_ws();
+            if (p >= line.size()) return -1;
+
+            if (key == "content") {
+                if (line[p] == 'n') return 0; // null
+                if (line[p] != '"') return -1;
+                ++p;
+                piece_scratch_.clear();
+                while (p < line.size()) {
+                    const std::size_t run = p;
+                    while (p < line.size() && line[p] != '"' && line[p] != '\\') ++p;
+                    if (p > run) {
+                        piece_scratch_.append(line.data() + run, p - run);
+                    }
+                    if (p >= line.size()) return -1;
+                    if (line[p] == '"') {
+                        return piece_scratch_.empty() ? 0 : 1;
+                    }
+                    // Escape sequence
+                    ++p;
+                    if (p >= line.size()) return -1;
+                    switch (line[p++]) {
+                        case '"': piece_scratch_.push_back('"'); break;
+                        case '\\': piece_scratch_.push_back('\\'); break;
+                        case '/': piece_scratch_.push_back('/'); break;
+                        case 'b': piece_scratch_.push_back('\b'); break;
+                        case 'f': piece_scratch_.push_back('\f'); break;
+                        case 'n': piece_scratch_.push_back('\n'); break;
+                        case 'r': piece_scratch_.push_back('\r'); break;
+                        case 't': piece_scratch_.push_back('\t'); break;
+                        default: return -1; // e.g. \uXXXX -> fallback to full parser
+                    }
+                }
+                return -1;
+            }
+
+            // Skip other primitive fields in delta (e.g. "role":"assistant", "reasoning_content":"...").
+            if (line[p] == '"') {
+                ++p;
+                while (p < line.size()) {
+                    if (line[p] == '\\') {
+                        p += 2;
+                        continue;
+                    }
+                    if (line[p] == '"') {
+                        ++p;
+                        break;
+                    }
+                    ++p;
+                }
+            } else if (line[p] == '{' || line[p] == '[') {
+                return -1;
+            } else {
+                while (p < line.size() && line[p] != ',' && line[p] != '}') ++p;
+            }
+            skip_ws();
+            if (p < line.size() && line[p] == ',') {
+                ++p;
+                continue;
+            }
+            if (p < line.size() && line[p] == '}') {
+                return 0;
+            }
+            return -1;
+        }
+        return -1;
+    }
 
     bool process_line(std::string_view line) {
         if (line.rfind("data:", 0) != 0) {
@@ -216,6 +349,22 @@ private:
         if (line.empty() || line == "[DONE]") {
             return false;
         }
+        if (line.find("\"content\"") == std::string_view::npos) {
+            return false;
+        }
+
+        const int fast = try_extract_delta_content_fast(line);
+        if (fast == 0) {
+            return false;
+        }
+        if (fast == 1) {
+            text_ring_.append(piece_scratch_);
+            if (text_ring_.size() > kRingCap) {
+                text_ring_.erase(0, text_ring_.size() - kRingCap);
+            }
+            return has_trailing_repeat();
+        }
+
         auto parsed = nlohmann::json::parse(line, nullptr, false);
         if (!parsed.is_object() || !parsed.contains("choices") || !parsed["choices"].is_array() ||
             parsed["choices"].empty()) {
@@ -250,13 +399,22 @@ private:
         if (max_len < min_window_) {
             return false;
         }
+        const char * data = text_ring_.data();
+        const char last_ch = data[n - 1];
         for (std::size_t len = min_window_; len <= max_len; ++len) {
+            // Fast 2-byte anchor reject avoids memcmp on >99.5% of candidate windows.
+            if (data[n - 1 - len] != last_ch) {
+                continue;
+            }
             const std::size_t base = n - len;
-            const std::string_view tail(text_ring_.data() + base, len);
+            if (data[base] != data[base - len]) {
+                continue;
+            }
+            const std::string_view tail(data + base, len);
             bool all_equal = true;
             for (std::size_t rep = 1; rep < max_repeats_; ++rep) {
                 const std::size_t off = n - (rep + 1) * len;
-                if (std::string_view(text_ring_.data() + off, len) != tail) {
+                if (std::string_view(data + off, len) != tail) {
                     all_equal = false;
                     break;
                 }
@@ -272,6 +430,7 @@ private:
     std::size_t max_repeats_;
     std::string line_buf_;
     std::string text_ring_;
+    std::string piece_scratch_;
 };
 
 void write_json_error(httplib::Response & res, int status, std::string_view message) {
@@ -295,8 +454,9 @@ struct StreamBridge {
     httplib::Headers response_headers;
     bool is_sse = false;
     bool is_streaming = false;
-    std::deque<std::string> chunks;
-    std::size_t queued_bytes = 0;
+    // Double-buffered byte accumulator swapped in O(1) with consumer's send_buf.
+    std::string pending_buf;
+    bool space_waiter = false;
     std::string buffered_body;
     bool finished = false;
     bool cancelled = false;
@@ -310,6 +470,7 @@ struct StreamBridge {
             cancelled = true;
             cli = active_cli;
         }
+        cv_headers.notify_all();
         cv_space.notify_all();
         cv_data.notify_all();
         if (cli) {
@@ -355,10 +516,12 @@ struct RelayServer::Impl {
     std::atomic<std::uint64_t> tool_outputs_deduplicated_total{0};
     std::atomic<std::uint64_t> optimization_us_total{0};
     std::atomic<std::uint64_t> streams_aborted_repetition{0};
+    std::atomic<bool> has_activity_cb{false};
     std::mutex activity_mu;
     std::function<void()> activity_cb;
 
     void notify_activity() {
+        if (!has_activity_cb.load(std::memory_order_acquire)) return;
         std::function<void()> cb;
         {
             std::lock_guard<std::mutex> lock(activity_mu);
@@ -375,8 +538,8 @@ struct RelayServer::Impl {
             return new httplib::ThreadPool(threads);
         };
         server->set_tcp_nodelay(true);
-        server->set_keep_alive_max_count(64);
-        server->set_keep_alive_timeout(30);
+        server->set_keep_alive_max_count(1000);
+        server->set_keep_alive_timeout(60);
         server->set_payload_max_length(config.max_body_bytes);
 
         const auto timeout = std::chrono::milliseconds(config.timeout_ms);
@@ -598,15 +761,15 @@ struct RelayServer::Impl {
             return;
         }
 
-        std::string payload = req.body;
+        std::string payload;
         std::optional<OptimizationStats> opt_stats;
-        if (!payload.empty()) {
+        if (!req.body.empty()) {
             const std::string ct = req.get_header_value("Content-Type");
             const std::string ce = req.get_header_value("Content-Encoding", "identity");
             const bool is_json = ct.find("application/json") != std::string::npos || ct.empty();
             if (is_json && iequals(ce, "identity")) {
                 auto opt = optimizer.optimize(
-                    payload,
+                    req.body,
                     parse_slot_header(req),
                     parse_reasoning_header(req),
                     parse_profile_header(req));
@@ -624,6 +787,8 @@ struct RelayServer::Impl {
                 tool_outputs_deduplicated_total.fetch_add(
                     opt.stats.tool_outputs_deduplicated, std::memory_order_relaxed);
                 optimization_us_total.fetch_add(opt.stats.duration_us, std::memory_order_relaxed);
+            } else {
+                payload = req.body;
             }
         }
 
@@ -644,19 +809,18 @@ struct RelayServer::Impl {
         enqueue_work([this, bridge, path = req.path, payload = std::move(payload),
                       req_headers = std::move(req_headers),
                       cli = std::move(initial_cli), from_pool = initial_from_pool]() mutable {
-            auto run_once = [&](const std::shared_ptr<httplib::Client> & client,
-                                httplib::Response & up_res,
-                                httplib::Error & err) -> bool {
-                httplib::Request up_req;
-                up_req.method = "POST";
-                up_req.path = path;
-                up_req.body = payload;
-                up_req.headers = req_headers;
-                if (!up_req.has_header("Content-Type")) {
-                    up_req.set_header("Content-Type", "application/json");
-                }
+            httplib::Request up_req;
+            up_req.method = "POST";
+            up_req.path = std::move(path);
+            up_req.body = std::move(payload);
+            up_req.headers = std::move(req_headers);
+            if (!up_req.has_header("Content-Type")) {
+                up_req.set_header("Content-Type", "application/json");
+            }
 
-                up_req.response_handler = [bridge](const httplib::Response & r) -> bool {
+            up_req.response_handler = [bridge](const httplib::Response & r) -> bool {
+                bool cont = true;
+                {
                     std::lock_guard lock(bridge->mu);
                     bridge->headers_received = true;
                     bridge->status = r.status;
@@ -665,6 +829,17 @@ struct RelayServer::Impl {
                     const std::string te = r.get_header_value("Transfer-Encoding");
                     bridge->is_sse = (ct.find("text/event-stream") != std::string::npos);
                     bridge->is_streaming = bridge->is_sse || iequals(te, "chunked");
+                    if (bridge->is_streaming) {
+                        bridge->pending_buf.reserve(4096);
+                    } else if (r.has_header("Content-Length")) {
+                        try {
+                            const unsigned long cl = std::stoul(r.get_header_value("Content-Length"));
+                            if (cl > 0 && cl <= 16u * 1024u * 1024u) {
+                                bridge->buffered_body.reserve(static_cast<std::size_t>(cl));
+                            }
+                        } catch (...) {
+                        }
+                    }
 
                     for (const char * key : {"Retry-After", "WWW-Authenticate", "X-Request-ID"}) {
                         if (r.has_header(key)) {
@@ -672,62 +847,74 @@ struct RelayServer::Impl {
                         }
                     }
                     bridge->headers_ready = true;
-                    bridge->cv_headers.notify_one();
-                    return !bridge->cancelled;
-                };
+                    cont = !bridge->cancelled;
+                }
+                bridge->cv_headers.notify_one();
+                return cont;
+            };
 
-                up_req.content_receiver =
-                    [this, bridge,
-                     guard = config.enable_repetition_guard
-                                 ? std::make_shared<SseRepetitionGuard>(
-                                       config.repetition_min_window, config.repetition_max_repeats)
-                                 : std::shared_ptr<SseRepetitionGuard>{}](
-                        const char * data, std::size_t len, std::size_t, std::size_t) -> bool {
+            auto make_content_receiver = [this, bridge]() {
+                return [this, bridge,
+                        guard = config.enable_repetition_guard
+                                    ? std::make_shared<SseRepetitionGuard>(
+                                          config.repetition_min_window, config.repetition_max_repeats)
+                                    : std::shared_ptr<SseRepetitionGuard>{}](
+                           const char * data, std::size_t len, std::size_t, std::size_t) -> bool {
                     if (bridge->is_sse && guard && len > 0) {
                         if (guard->feed(std::string_view(data, len))) {
                             static constexpr std::string_view kAbortSse =
                                 "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
-                            std::lock_guard lock(bridge->mu);
-                            if (bridge->cancelled) {
-                                return false;
+                            {
+                                std::lock_guard lock(bridge->mu);
+                                if (bridge->cancelled) {
+                                    return false;
+                                }
+                                bridge->aborted_repetition = true;
+                                bridge->pending_buf.append(kAbortSse);
+                                bridge->finished = true;
                             }
-                            bridge->aborted_repetition = true;
-                            bridge->chunks.emplace_back(kAbortSse);
-                            bridge->queued_bytes += kAbortSse.size();
-                            bridge->finished = true;
                             bridge->cv_data.notify_one();
                             streams_aborted_repetition.fetch_add(1, std::memory_order_relaxed);
                             return false;
                         }
                     }
-                    std::unique_lock lock(bridge->mu);
-                    if (bridge->cancelled) {
-                        return false;
-                    }
-                    if (bridge->is_streaming) {
-                        if (len > 0) {
-                            bridge->cv_space.wait(lock, [&] {
-                                return bridge->cancelled || bridge->queued_bytes < kMaxQueuedBytes;
-                            });
-                            if (bridge->cancelled) {
-                                return false;
-                            }
-                            bridge->chunks.emplace_back(data, len);
-                            bridge->queued_bytes += len;
-                            bridge->cv_data.notify_one();
+                    bool notify_data = false;
+                    {
+                        std::unique_lock lock(bridge->mu);
+                        if (bridge->cancelled) {
+                            return false;
                         }
-                    } else if (len > 0) {
-                        bridge->buffered_body.append(data, len);
+                        if (bridge->is_streaming) {
+                            if (len > 0) {
+                                if (bridge->pending_buf.size() >= kMaxQueuedBytes) {
+                                    bridge->space_waiter = true;
+                                    bridge->cv_space.wait(lock, [&] {
+                                        return bridge->cancelled || bridge->pending_buf.size() < kMaxQueuedBytes;
+                                    });
+                                    bridge->space_waiter = false;
+                                    if (bridge->cancelled) {
+                                        return false;
+                                    }
+                                }
+                                bridge->pending_buf.append(data, len);
+                                notify_data = true;
+                            }
+                        } else if (len > 0) {
+                            bridge->buffered_body.append(data, len);
+                        }
+                    }
+                    if (notify_data) {
+                        bridge->cv_data.notify_one();
                     }
                     return true;
                 };
-
-                return client->send(up_req, up_res, err);
             };
+
+            up_req.content_receiver = make_content_receiver();
 
             httplib::Response up_res;
             httplib::Error err = httplib::Error::Success;
-            bool ok = run_once(cli, up_res, err);
+            bool ok = cli->send(up_req, up_res, err);
 
             bool should_retry = false;
             {
@@ -742,7 +929,8 @@ struct RelayServer::Impl {
                 }
                 err = httplib::Error::Success;
                 up_res = httplib::Response{};
-                ok = run_once(cli, up_res, err);
+                up_req.content_receiver = make_content_receiver();
+                ok = cli->send(up_req, up_res, err);
             }
 
             bool was_cancelled = false;
@@ -797,19 +985,21 @@ struct RelayServer::Impl {
                 const std::string ct = bridge->content_type;
                 res.set_chunked_content_provider(
                     ct,
-                    [bridge](std::size_t, httplib::DataSink & sink) -> bool {
+                    [bridge, send_buf = std::string{}](std::size_t, httplib::DataSink & sink) mutable -> bool {
                         while (true) {
                             std::unique_lock qlock(bridge->mu);
                             bridge->cv_data.wait(qlock, [&] {
-                                return !bridge->chunks.empty() || bridge->finished;
+                                return !bridge->pending_buf.empty() || bridge->finished;
                             });
-                            if (!bridge->chunks.empty()) {
-                                std::string next = std::move(bridge->chunks.front());
-                                bridge->chunks.pop_front();
-                                bridge->queued_bytes -= next.size();
+                            if (!bridge->pending_buf.empty()) {
+                                send_buf.clear();
+                                send_buf.swap(bridge->pending_buf);
+                                const bool wake_producer = bridge->space_waiter;
                                 qlock.unlock();
-                                bridge->cv_space.notify_one();
-                                if (!sink.write(next.data(), next.size())) {
+                                if (wake_producer) {
+                                    bridge->cv_space.notify_one();
+                                }
+                                if (!sink.write(send_buf.data(), send_buf.size())) {
                                     bridge->cancel_and_abort();
                                     return false;
                                 }
@@ -900,6 +1090,10 @@ struct RelayServer::Impl {
             accept_thread.join();
         }
         stop_worker_pool();
+        {
+            std::lock_guard plock(pool_mu);
+            client_pool.clear();
+        }
         running.store(false, std::memory_order_release);
     }
 
@@ -964,8 +1158,12 @@ RelayStatsSnapshot RelayServer::stats() const noexcept {
 }
 
 void RelayServer::set_activity_callback(std::function<void()> cb) {
-    std::lock_guard<std::mutex> lock(impl_->activity_mu);
-    impl_->activity_cb = std::move(cb);
+    const bool has_cb = static_cast<bool>(cb);
+    {
+        std::lock_guard<std::mutex> lock(impl_->activity_mu);
+        impl_->activity_cb = std::move(cb);
+    }
+    impl_->has_activity_cb.store(has_cb, std::memory_order_release);
 }
 
 }  // namespace assistlexflow

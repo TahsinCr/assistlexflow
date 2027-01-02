@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -59,34 +60,44 @@ void append_utf8(std::string & out, uint32_t cp) {
 }
 
 std::string json_quote(std::string_view sv) {
+    static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(sv.size() + 2);
     out.push_back('"');
-    for (unsigned char ch : sv) {
-        switch (ch) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (ch < 0x20u) {
-                    char buf[7];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", ch);
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(ch));
-                }
-                break;
+    std::size_t run_start = 0;
+    for (std::size_t i = 0; i < sv.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(sv[i]);
+        if (ch >= 0x20u && ch != '"' && ch != '\\') {
+            continue;
         }
+        if (i > run_start) {
+            out.append(sv.data() + run_start, i - run_start);
+        }
+        switch (ch) {
+            case '"': out.append("\\\"", 2); break;
+            case '\\': out.append("\\\\", 2); break;
+            case '\b': out.append("\\b", 2); break;
+            case '\f': out.append("\\f", 2); break;
+            case '\n': out.append("\\n", 2); break;
+            case '\r': out.append("\\r", 2); break;
+            case '\t': out.append("\\t", 2); break;
+            default: {
+                const char esc[6] = {'\\', 'u', '0', '0', kHex[ch >> 4], kHex[ch & 0x0Fu]};
+                out.append(esc, 6);
+                break;
+            }
+        }
+        run_start = i + 1;
+    }
+    if (run_start < sv.size()) {
+        out.append(sv.data() + run_start, sv.size() - run_start);
     }
     out.push_back('"');
     return out;
 }
 
-// Stack-backed key uniqueness tracker; zero heap allocations for <=16 unescaped keys.
+// Stack-backed key uniqueness tracker; zero heap allocations for <=16 unescaped keys,
+// and zero per-key string copies even when spilling to hash set for unescaped keys.
 class SmallKeySet {
 public:
     bool insert_unescaped(std::string_view key) {
@@ -107,13 +118,18 @@ public:
         if (!overflow_.has_value()) {
             spill_to_heap();
         }
-        return overflow_->insert(std::move(key)).second;
+        if (overflow_->find(key) != overflow_->end()) {
+            return false;
+        }
+        decoded_backing_.push_back(std::move(key));
+        overflow_->emplace(decoded_backing_.back());
+        return true;
     }
 
 private:
     void spill_to_heap() {
         overflow_.emplace();
-        overflow_->reserve(count_ + 8);
+        overflow_->reserve(count_ + 16);
         for (std::size_t i = 0; i < count_; ++i) {
             overflow_->emplace(stack_[i]);
         }
@@ -121,7 +137,8 @@ private:
 
     std::array<std::string_view, 16> stack_{};
     std::size_t count_ = 0;
-    std::optional<std::unordered_set<std::string>> overflow_;
+    std::optional<std::unordered_set<std::string_view>> overflow_;
+    std::deque<std::string> decoded_backing_;
 };
 
 // Parses a JSON string token with strict RFC 8259 & UTF-16 surrogate validation.
@@ -137,17 +154,45 @@ bool parse_json_string(
     if (pos >= src.size() || src[pos] != '"') return false;
     const std::size_t start = pos;
     ++pos;
-    bool has_escape = false;
     if (decoded) decoded->clear();
 
-    while (pos < src.size()) {
-        const unsigned char ch = static_cast<unsigned char>(src[pos]);
+    // Fast path: scan unescaped ASCII/UTF-8 bytes until quote, backslash, or control char.
+    const char * data = src.data();
+    const std::size_t len = src.size();
+    while (pos < len) {
+        const unsigned char ch = static_cast<unsigned char>(data[pos]);
+        if (ch >= 0x20u && ch != '"' && ch != '\\') {
+            ++pos;
+            continue;
+        }
         if (ch == '"') {
             const std::size_t end = ++pos;
             if (out_token_start) *out_token_start = start;
             if (out_token_end) *out_token_end = end;
             if (out_unescaped) {
-                *out_unescaped = has_escape ? std::string_view{} : src.substr(start + 1, end - start - 2);
+                *out_unescaped = src.substr(start + 1, end - start - 2);
+            }
+            return true;
+        }
+        if (ch < 0x20u) {
+            return false;
+        }
+        // Hit '\\' -> switch to escape-aware loop.
+        if (decoded && pos > start + 1) {
+            decoded->reserve(std::min<std::size_t>(len - start, 256));
+            decoded->append(data + start + 1, pos - (start + 1));
+        }
+        break;
+    }
+
+    while (pos < len) {
+        const unsigned char ch = static_cast<unsigned char>(data[pos]);
+        if (ch == '"') {
+            const std::size_t end = ++pos;
+            if (out_token_start) *out_token_start = start;
+            if (out_token_end) *out_token_end = end;
+            if (out_unescaped) {
+                *out_unescaped = std::string_view{};
             }
             return true;
         }
@@ -155,15 +200,9 @@ bool parse_json_string(
             return false;
         }
         if (ch == '\\') {
-            if (!has_escape) {
-                has_escape = true;
-                if (decoded && pos > start + 1) {
-                    decoded->append(src.substr(start + 1, pos - (start + 1)));
-                }
-            }
             ++pos;
-            if (pos >= src.size()) return false;
-            const char esc = src[pos++];
+            if (pos >= len) return false;
+            const char esc = data[pos++];
             switch (esc) {
                 case '"': if (decoded) decoded->push_back('"'); break;
                 case '\\': if (decoded) decoded->push_back('\\'); break;
@@ -174,11 +213,11 @@ bool parse_json_string(
                 case 'r': if (decoded) decoded->push_back('\r'); break;
                 case 't': if (decoded) decoded->push_back('\t'); break;
                 case 'u': {
-                    if (pos + 4 > src.size()) return false;
+                    if (pos + 4 > len) return false;
                     uint32_t cp = 0;
                     for (int i = 0; i < 4; ++i) {
-                        if (!is_hex(src[pos + i])) return false;
-                        cp = (cp << 4) | hex_val(src[pos + i]);
+                        if (!is_hex(data[pos + i])) return false;
+                        cp = (cp << 4) | hex_val(data[pos + i]);
                     }
                     pos += 4;
                     // Strict UTF-16 surrogate pair validation.
@@ -186,13 +225,13 @@ bool parse_json_string(
                         return false;
                     }
                     if (cp >= 0xD800u && cp <= 0xDBFFu) {
-                        if (pos + 6 > src.size() || src[pos] != '\\' || src[pos + 1] != 'u') {
+                        if (pos + 6 > len || data[pos] != '\\' || data[pos + 1] != 'u') {
                             return false;
                         }
                         uint32_t low = 0;
                         for (int i = 0; i < 4; ++i) {
-                            if (!is_hex(src[pos + 2 + i])) return false;
-                            low = (low << 4) | hex_val(src[pos + 2 + i]);
+                            if (!is_hex(data[pos + 2 + i])) return false;
+                            low = (low << 4) | hex_val(data[pos + 2 + i]);
                         }
                         if (low < 0xDC00u || low > 0xDFFFu) {
                             return false;
@@ -209,10 +248,15 @@ bool parse_json_string(
                     return false;
             }
         } else {
-            if (has_escape && decoded) {
-                decoded->push_back(static_cast<char>(ch));
+            const std::size_t run = pos++;
+            while (pos < len) {
+                const unsigned char c2 = static_cast<unsigned char>(data[pos]);
+                if (c2 < 0x20u || c2 == '"' || c2 == '\\') break;
+                ++pos;
             }
-            ++pos;
+            if (decoded) {
+                decoded->append(data + run, pos - run);
+            }
         }
     }
     return false;
@@ -220,14 +264,17 @@ bool parse_json_string(
 
 class StrictJsonMinifier {
 public:
-    explicit StrictJsonMinifier(std::string_view src) noexcept : src_(src) {}
+    explicit StrictJsonMinifier(std::string_view src, bool emit = true) noexcept
+        : src_(src), emit_(emit) {}
 
     std::optional<std::string> run() {
         skip_ws();
         if (pos_ >= src_.size() || (src_[pos_] != '{' && src_[pos_] != '[')) {
             return std::nullopt;
         }
-        out_.reserve(src_.size());
+        if (emit_) {
+            out_.reserve(src_.size());
+        }
         if (!parse_value(0)) {
             return std::nullopt;
         }
@@ -236,6 +283,18 @@ public:
             return std::nullopt;
         }
         return std::move(out_);
+    }
+
+    bool validate_only() {
+        skip_ws();
+        if (pos_ >= src_.size() || (src_[pos_] != '{' && src_[pos_] != '[')) {
+            return false;
+        }
+        if (!parse_value(0)) {
+            return false;
+        }
+        skip_ws();
+        return pos_ == src_.size();
     }
 
 private:
@@ -264,7 +323,7 @@ private:
         if (src_.substr(pos_, lit.size()) != lit) {
             return false;
         }
-        out_.append(lit);
+        if (emit_) out_.append(lit);
         pos_ += lit.size();
         return true;
     }
@@ -301,7 +360,7 @@ private:
                 ++pos_;
             }
         }
-        out_.append(src_.substr(start, pos_ - start));
+        if (emit_) out_.append(src_.substr(start, pos_ - start));
         return true;
     }
 
@@ -311,17 +370,17 @@ private:
         if (!parse_json_string(src_, pos_, nullptr, nullptr, &start, &end)) {
             return false;
         }
-        out_.append(src_.substr(start, end - start));
+        if (emit_) out_.append(src_.substr(start, end - start));
         return true;
     }
 
     bool parse_object(int depth) {
         if (pos_ >= src_.size() || src_[pos_] != '{') return false;
-        out_.push_back('{');
+        if (emit_) out_.push_back('{');
         ++pos_;
         skip_ws();
         if (pos_ < src_.size() && src_[pos_] == '}') {
-            out_.push_back('}');
+            if (emit_) out_.push_back('}');
             ++pos_;
             return true;
         }
@@ -339,34 +398,34 @@ private:
                                     ? keys.insert_unescaped(unescaped)
                                     : keys.insert_decoded(std::move(decoded_key));
             if (!unique) return false;
-            out_.append(src_.substr(kstart, kend - kstart));
+            if (emit_) out_.append(src_.substr(kstart, kend - kstart));
 
             skip_ws();
             if (pos_ >= src_.size() || src_[pos_] != ':') return false;
-            out_.push_back(':');
+            if (emit_) out_.push_back(':');
             ++pos_;
             skip_ws();
             if (!parse_value(depth)) return false;
             skip_ws();
             if (pos_ >= src_.size()) return false;
             if (src_[pos_] == '}') {
-                out_.push_back('}');
+                if (emit_) out_.push_back('}');
                 ++pos_;
                 return true;
             }
             if (src_[pos_] != ',') return false;
-            out_.push_back(',');
+            if (emit_) out_.push_back(',');
             ++pos_;
         }
     }
 
     bool parse_array(int depth) {
         if (pos_ >= src_.size() || src_[pos_] != '[') return false;
-        out_.push_back('[');
+        if (emit_) out_.push_back('[');
         ++pos_;
         skip_ws();
         if (pos_ < src_.size() && src_[pos_] == ']') {
-            out_.push_back(']');
+            if (emit_) out_.push_back(']');
             ++pos_;
             return true;
         }
@@ -376,43 +435,82 @@ private:
             skip_ws();
             if (pos_ >= src_.size()) return false;
             if (src_[pos_] == ']') {
-                out_.push_back(']');
+                if (emit_) out_.push_back(']');
                 ++pos_;
                 return true;
             }
             if (src_[pos_] != ',') return false;
-            out_.push_back(',');
+            if (emit_) out_.push_back(',');
             ++pos_;
         }
     }
 
     std::string_view src_;
+    bool emit_ = true;
     std::size_t pos_ = 0;
     std::string out_;
 };
+
+bool is_strict_json(std::string_view input) {
+    std::size_t first = 0;
+    while (first < input.size() && is_ws(input[first])) {
+        ++first;
+    }
+    if (first >= input.size() || (input[first] != '{' && input[first] != '[')) {
+        return false;
+    }
+    StrictJsonMinifier validator(input, false);
+    return validator.validate_only();
+}
 
 struct Span {
     std::size_t start = 0;
     std::size_t end = 0;
 };
 
+// Zero-copy string view into request JSON when unescaped; falls back to owned buffer when escaped.
+struct JsonStr {
+    std::string_view sv;
+    std::string owned;
+
+    [[nodiscard]] std::string_view view() const noexcept {
+        return owned.empty() ? sv : std::string_view(owned);
+    }
+    [[nodiscard]] bool empty() const noexcept { return view().empty(); }
+};
+
+std::string_view decode_string_token(
+    std::string_view src,
+    Span token,
+    bool has_escape,
+    std::string & owned_out
+) {
+    if (!has_escape) {
+        owned_out.clear();
+        return src.substr(token.start + 1, token.end - token.start - 2);
+    }
+    std::size_t pos = token.start;
+    (void)parse_json_string(src, pos, &owned_out);
+    return owned_out;
+}
+
 struct ToolCallInfo {
-    std::string id;
-    std::string type;
-    std::string function_name;
+    JsonStr id;
+    JsonStr type;
+    JsonStr function_name;
     bool has_arguments_string = false;
+    bool arguments_has_escape = false;
     Span arguments_token{};
-    std::string arguments_decoded;
 };
 
 struct MessageInfo {
     bool is_object = false;
-    std::string role;
+    JsonStr role;
     bool has_tool_call_id = false;
-    std::string tool_call_id;
+    JsonStr tool_call_id;
     bool has_content_string = false;
+    bool content_has_escape = false;
     Span content_token{};
-    std::string content_decoded;
     bool has_tool_calls = false;
     bool tool_calls_valid = true;
     std::vector<ToolCallInfo> tool_calls;
@@ -420,7 +518,13 @@ struct MessageInfo {
 
 struct ToolDefInfo {
     Span raw_span{};
-    std::string name;
+    JsonStr name;
+};
+
+struct ScanOptions {
+    bool need_messages = false;
+    bool need_tools = false;
+    bool need_tools_nonempty = false;
 };
 
 struct ParsedRequest {
@@ -442,6 +546,7 @@ struct ParsedRequest {
     std::vector<MessageInfo> messages;
     bool has_tools = false;
     bool tools_is_array = false;
+    bool tools_nonempty = false;
     Span tools_array{};
     std::vector<ToolDefInfo> tools;
 };
@@ -454,7 +559,8 @@ struct Patch {
 
 class RequestScanner {
 public:
-    explicit RequestScanner(std::string_view src) noexcept : src_(src) {}
+    explicit RequestScanner(std::string_view src, ScanOptions opts = {}) noexcept
+        : src_(src), opts_(opts) {}
 
     ParsedRequest scan() {
         ParsedRequest req;
@@ -498,19 +604,29 @@ private:
         return true;
     }
 
-    bool parse_string(std::string * decoded, Span * raw_span = nullptr) {
+    bool parse_json_str(JsonStr & out) {
+        std::string_view unescaped;
+        if (!parse_json_string(src_, pos_, &out.owned, &unescaped)) {
+            return false;
+        }
+        if (unescaped.data() != nullptr) {
+            out.owned.clear();
+            out.sv = unescaped;
+        } else {
+            out.sv = std::string_view{};
+        }
+        return true;
+    }
+
+    bool scan_string_token(Span & raw_span, bool & has_escape) {
         std::size_t start = 0;
         std::size_t end = 0;
         std::string_view unescaped;
-        if (!parse_json_string(src_, pos_, decoded, &unescaped, &start, &end)) {
+        if (!parse_json_string(src_, pos_, nullptr, &unescaped, &start, &end)) {
             return false;
         }
-        if (decoded && unescaped.data() != nullptr) {
-            decoded->assign(unescaped);
-        }
-        if (raw_span) {
-            *raw_span = {start, end};
-        }
+        raw_span = {start, end};
+        has_escape = (unescaped.data() == nullptr);
         return true;
     }
 
@@ -628,7 +744,7 @@ private:
 
             if (key == "messages") {
                 req.has_messages = true;
-                if (pos_ < src_.size() && src_[pos_] == '[') {
+                if (opts_.need_messages && pos_ < src_.size() && src_[pos_] == '[') {
                     req.messages_is_array = true;
                     if (!scan_messages(req.messages)) return false;
                 } else {
@@ -638,7 +754,19 @@ private:
                 req.has_tools = true;
                 if (pos_ < src_.size() && src_[pos_] == '[') {
                     req.tools_is_array = true;
-                    if (!scan_tools(req.tools_array, req.tools)) return false;
+                    if (opts_.need_tools) {
+                        if (!scan_tools(req.tools_array, req.tools)) return false;
+                        req.tools_nonempty = !req.tools.empty();
+                    } else if (opts_.need_tools_nonempty) {
+                        const std::size_t arr_start = pos_;
+                        ++pos_;
+                        skip_ws();
+                        req.tools_nonempty = (pos_ < src_.size() && src_[pos_] != ']');
+                        pos_ = arr_start;
+                        if (!skip_value(1)) return false;
+                    } else {
+                        if (!skip_value(1)) return false;
+                    }
                 } else {
                     if (!skip_value(1)) return false;
                 }
@@ -693,6 +821,7 @@ private:
             ++pos_;
             return true;
         }
+        messages.reserve(16);
         while (true) {
             skip_ws();
             MessageInfo msg;
@@ -733,13 +862,13 @@ private:
             skip_ws();
 
             if (key == "role" && pos_ < src_.size() && src_[pos_] == '"') {
-                if (!parse_string(&msg.role)) return false;
+                if (!parse_json_str(msg.role)) return false;
             } else if (key == "tool_call_id" && pos_ < src_.size() && src_[pos_] == '"') {
                 msg.has_tool_call_id = true;
-                if (!parse_string(&msg.tool_call_id)) return false;
+                if (!parse_json_str(msg.tool_call_id)) return false;
             } else if (key == "content" && pos_ < src_.size() && src_[pos_] == '"') {
                 msg.has_content_string = true;
-                if (!parse_string(&msg.content_decoded, &msg.content_token)) return false;
+                if (!scan_string_token(msg.content_token, msg.content_has_escape)) return false;
             } else if (key == "tool_calls") {
                 if (pos_ < src_.size() && src_[pos_] == '[') {
                     msg.has_tool_calls = true;
@@ -814,9 +943,9 @@ private:
             skip_ws();
 
             if (key == "id" && pos_ < src_.size() && src_[pos_] == '"') {
-                if (!parse_string(&tc.id)) return false;
+                if (!parse_json_str(tc.id)) return false;
             } else if (key == "type" && pos_ < src_.size() && src_[pos_] == '"') {
-                if (!parse_string(&tc.type)) return false;
+                if (!parse_json_str(tc.type)) return false;
             } else if (key == "function" && pos_ < src_.size() && src_[pos_] == '{') {
                 if (!scan_function_object(tc)) return false;
             } else {
@@ -853,10 +982,10 @@ private:
             skip_ws();
 
             if (key == "name" && pos_ < src_.size() && src_[pos_] == '"') {
-                if (!parse_string(&tc.function_name)) return false;
+                if (!parse_json_str(tc.function_name)) return false;
             } else if (key == "arguments" && pos_ < src_.size() && src_[pos_] == '"') {
                 tc.has_arguments_string = true;
-                if (!parse_string(&tc.arguments_decoded, &tc.arguments_token)) return false;
+                if (!scan_string_token(tc.arguments_token, tc.arguments_has_escape)) return false;
             } else {
                 if (!skip_value(6)) return false;
             }
@@ -881,6 +1010,7 @@ private:
             array_span.end = pos_;
             return true;
         }
+        tools.reserve(16);
         while (true) {
             skip_ws();
             ToolDefInfo info;
@@ -924,7 +1054,7 @@ private:
             skip_ws();
 
             if (key == "name" && pos_ < src_.size() && src_[pos_] == '"' && info.name.empty()) {
-                if (!parse_string(&info.name)) return false;
+                if (!parse_json_str(info.name)) return false;
             } else if (key == "function" && pos_ < src_.size() && src_[pos_] == '{') {
                 if (!scan_tool_def_function(info.name)) return false;
             } else {
@@ -942,7 +1072,7 @@ private:
         }
     }
 
-    bool scan_tool_def_function(std::string & out_name) {
+    bool scan_tool_def_function(JsonStr & out_name) {
         ++pos_; // '{'
         skip_ws();
         if (pos_ < src_.size() && src_[pos_] == '}') {
@@ -961,7 +1091,7 @@ private:
             skip_ws();
 
             if (key == "name" && pos_ < src_.size() && src_[pos_] == '"') {
-                if (!parse_string(&out_name)) return false;
+                if (!parse_json_str(out_name)) return false;
             } else {
                 if (!skip_value(4)) return false;
             }
@@ -978,8 +1108,26 @@ private:
     }
 
     std::string_view src_;
+    ScanOptions opts_;
     std::size_t pos_ = 0;
     std::string key_scratch_;
+};
+
+struct DedupKey {
+    std::string_view tool_name;
+    std::string_view content;
+
+    bool operator==(const DedupKey & other) const noexcept {
+        return tool_name == other.tool_name && content == other.content;
+    }
+};
+
+struct DedupKeyHash {
+    std::size_t operator()(const DedupKey & k) const noexcept {
+        const std::size_t h1 = std::hash<std::string_view>{}(k.tool_name);
+        const std::size_t h2 = std::hash<std::string_view>{}(k.content);
+        return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+    }
 };
 
 std::string_view utf8_prefix_safe(std::string_view sv, std::size_t max_bytes) noexcept {
@@ -1325,7 +1473,17 @@ OptimizationResult RequestOptimizer::optimize(
         return result;
     }
 
-    RequestScanner scanner(request_json);
+    ScanOptions scan_opts;
+    scan_opts.need_messages =
+        config_.compact_all_tool_json || !config_.compact_tools.empty() ||
+        config_.compact_tool_arguments || config_.deduplicate_tool_outputs ||
+        config_.prune_old_tool_outputs || config_.normalize_text_whitespace;
+    scan_opts.need_tools =
+        config_.compact_tool_schemas || config_.sort_tools_canonically ||
+        config_.prune_redundant_schema_fields;
+    scan_opts.need_tools_nonempty = (effective_profile != SamplingProfile::Unset);
+
+    RequestScanner scanner(request_json, scan_opts);
     const ParsedRequest req = scanner.scan();
     if (!req.valid) {
         result.body.assign(request_json);
@@ -1337,22 +1495,30 @@ OptimizationResult RequestOptimizer::optimize(
     }
 
     std::vector<Patch> patches;
+    patches.reserve(8);
 
     // 1. Messages pass: tool compaction, deduplication, old-output pruning, and whitespace normalization.
-    if (req.has_messages && req.messages_is_array) {
-        std::unordered_map<std::string, std::string> pending;
-        std::unordered_set<std::string> replied;
+    if (scan_opts.need_messages && req.has_messages && req.messages_is_array) {
+        std::unordered_map<std::string_view, std::string_view> pending;
+        std::unordered_set<std::string_view> replied;
+        std::string decode_scratch;
+        std::string tool_name_lookup;
 
         struct ToolEntry {
             std::size_t msg_index = 0;
             std::size_t turn_index = 0;
-            std::string call_id;
-            std::string tool_name;
-            std::string effective_content;
+            std::string_view call_id;
+            std::string_view tool_name;
+            std::string_view effective_view;
+            std::string effective_owned;
             Span token_span{};
             bool compacted = false;
             bool was_json = false;
             bool whitespace_normalized = false;
+
+            [[nodiscard]] std::string_view content() const noexcept {
+                return effective_owned.empty() ? effective_view : std::string_view(effective_owned);
+            }
         };
         std::vector<ToolEntry> valid_tool_entries;
         std::vector<Patch> non_tool_patches;
@@ -1368,14 +1534,17 @@ OptimizationResult RequestOptimizer::optimize(
                 messages_chain_valid = false;
                 break;
             }
-            if (msg.role != "tool") {
+            const std::string_view role = msg.role.view();
+            if (role != "tool") {
                 pending.clear();
                 replied.clear();
                 in_tool_turn = false;
 
-                if (config_.normalize_text_whitespace && msg.role == "system" && msg.has_content_string) {
-                    std::string norm = normalize_plain_text_whitespace(msg.content_decoded);
-                    if (norm != msg.content_decoded && norm.size() < msg.content_decoded.size()) {
+                if (config_.normalize_text_whitespace && role == "system" && msg.has_content_string) {
+                    const std::string_view sys_content = decode_string_token(
+                        request_json, msg.content_token, msg.content_has_escape, decode_scratch);
+                    std::string norm = normalize_plain_text_whitespace(sys_content);
+                    if (norm != sys_content && norm.size() < sys_content.size()) {
                         std::string quoted = json_quote(norm);
                         const std::size_t orig_len = msg.content_token.end - msg.content_token.start;
                         if (quoted.size() < orig_len) {
@@ -1385,24 +1554,29 @@ OptimizationResult RequestOptimizer::optimize(
                     }
                 }
 
-                if (msg.role == "assistant" && msg.has_tool_calls) {
+                if (role == "assistant" && msg.has_tool_calls) {
                     if (!msg.tool_calls_valid) {
                         messages_chain_valid = false;
                         break;
                     }
                     bool ok = true;
                     for (const auto & tc : msg.tool_calls) {
-                        if (tc.type != "function" || tc.id.empty() || tc.function_name.empty()) {
+                        const std::string_view tc_id = tc.id.view();
+                        const std::string_view tc_type = tc.type.view();
+                        const std::string_view tc_fn = tc.function_name.view();
+                        if (tc_type != "function" || tc_id.empty() || tc_fn.empty()) {
                             ok = false;
                             break;
                         }
-                        if (!pending.emplace(tc.id, tc.function_name).second) {
+                        if (!pending.emplace(tc_id, tc_fn).second) {
                             ok = false;
                             break;
                         }
                         if (config_.compact_tool_arguments && tc.has_arguments_string) {
-                            if (auto compact = minify_strict_json(tc.arguments_decoded)) {
-                                if (*compact != tc.arguments_decoded && compact->size() < tc.arguments_decoded.size()) {
+                            const std::string_view args_decoded = decode_string_token(
+                                request_json, tc.arguments_token, tc.arguments_has_escape, decode_scratch);
+                            if (auto compact = minify_strict_json(args_decoded)) {
+                                if (*compact != args_decoded && compact->size() < args_decoded.size()) {
                                     std::string quoted = json_quote(*compact);
                                     if (quoted.size() < (tc.arguments_token.end - tc.arguments_token.start)) {
                                         non_tool_patches.push_back({
@@ -1423,11 +1597,12 @@ OptimizationResult RequestOptimizer::optimize(
                 continue;
             }
 
-            if (!msg.has_tool_call_id || !replied.insert(msg.tool_call_id).second) {
+            const std::string_view call_id = msg.tool_call_id.view();
+            if (!msg.has_tool_call_id || !replied.insert(call_id).second) {
                 messages_chain_valid = false;
                 break;
             }
-            auto it = pending.find(msg.tool_call_id);
+            auto it = pending.find(call_id);
             if (it == pending.end()) {
                 messages_chain_valid = false;
                 break;
@@ -1440,32 +1615,49 @@ OptimizationResult RequestOptimizer::optimize(
                 continue;
             }
 
-            const std::string & tool_name = it->second;
-            std::string effective_content = msg.content_decoded;
-            const bool should_compact = config_.compact_all_tool_json ||
-                                        config_.compact_tools.contains(tool_name);
+            const std::string_view tool_name = it->second;
+            std::string eff_owned;
+            std::string_view eff_view = decode_string_token(
+                request_json, msg.content_token, msg.content_has_escape, eff_owned);
+            if (msg.content_has_escape) {
+                eff_view = std::string_view{};
+            }
+            auto cur_content = [&]() noexcept -> std::string_view {
+                return eff_owned.empty() ? eff_view : std::string_view(eff_owned);
+            };
+
+            bool should_compact = config_.compact_all_tool_json;
+            if (!should_compact && !config_.compact_tools.empty()) {
+                tool_name_lookup.assign(tool_name);
+                should_compact = config_.compact_tools.contains(tool_name_lookup);
+            }
+
             bool compacted_this = false;
             bool is_json_content = false;
             if (should_compact) {
-                if (auto compact = minify_strict_json(msg.content_decoded)) {
+                const std::string_view orig_sv = cur_content();
+                if (auto compact = minify_strict_json(orig_sv)) {
                     is_json_content = true;
-                    if (*compact != msg.content_decoded) {
-                        effective_content = std::move(*compact);
+                    if (*compact != orig_sv) {
+                        eff_owned = std::move(*compact);
+                        eff_view = std::string_view{};
                         compacted_this = true;
                     }
                 }
             } else if (config_.normalize_text_whitespace) {
-                // Check whether tool content is JSON so we don't mutate JSON whitespace when compaction is off.
-                if (minify_strict_json(msg.content_decoded).has_value()) {
+                // Zero-allocation check whether tool content is JSON so we don't mutate JSON whitespace.
+                if (is_strict_json(cur_content())) {
                     is_json_content = true;
                 }
             }
 
             bool ws_norm_this = false;
             if (config_.normalize_text_whitespace && !is_json_content) {
-                std::string norm = normalize_plain_text_whitespace(effective_content);
-                if (norm != effective_content && norm.size() < effective_content.size()) {
-                    effective_content = std::move(norm);
+                const std::string_view cur_sv = cur_content();
+                std::string norm = normalize_plain_text_whitespace(cur_sv);
+                if (norm != cur_sv && norm.size() < cur_sv.size()) {
+                    eff_owned = std::move(norm);
+                    eff_view = std::string_view{};
                     ws_norm_this = true;
                 }
             }
@@ -1473,9 +1665,10 @@ OptimizationResult RequestOptimizer::optimize(
             valid_tool_entries.push_back({
                 i,
                 current_turn - 1,
-                msg.tool_call_id,
+                call_id,
                 tool_name,
-                std::move(effective_content),
+                eff_view,
+                std::move(eff_owned),
                 msg.content_token,
                 compacted_this,
                 is_json_content,
@@ -1491,17 +1684,22 @@ OptimizationResult RequestOptimizer::optimize(
             result.stats.whitespace_normalized += non_tool_ws_count;
 
             if (!valid_tool_entries.empty()) {
-                std::unordered_map<std::string, std::size_t> newest_index;
+                constexpr std::size_t kNoTarget = static_cast<std::size_t>(-1);
+                std::vector<std::size_t> dedup_target;
                 if (config_.deduplicate_tool_outputs) {
-                    for (std::size_t idx = 0; idx < valid_tool_entries.size(); ++idx) {
+                    dedup_target.assign(valid_tool_entries.size(), kNoTarget);
+                    std::unordered_map<DedupKey, std::size_t, DedupKeyHash> newest_index;
+                    newest_index.reserve(valid_tool_entries.size());
+                    for (std::size_t rev = valid_tool_entries.size(); rev > 0; --rev) {
+                        const std::size_t idx = rev - 1;
                         const auto & e = valid_tool_entries[idx];
-                        if (e.effective_content.size() >= config_.dedup_min_bytes) {
-                            std::string key;
-                            key.reserve(e.tool_name.size() + 1 + e.effective_content.size());
-                            key.append(e.tool_name);
-                            key.push_back('\0');
-                            key.append(e.effective_content);
-                            newest_index[std::move(key)] = idx;
+                        const std::string_view content_sv = e.content();
+                        if (content_sv.size() >= config_.dedup_min_bytes) {
+                            auto [it_newest, inserted] = newest_index.try_emplace(
+                                DedupKey{e.tool_name, content_sv}, idx);
+                            if (!inserted) {
+                                dedup_target[idx] = it_newest->second;
+                            }
                         }
                     }
                 }
@@ -1509,39 +1707,36 @@ OptimizationResult RequestOptimizer::optimize(
                 const std::size_t total_turns = current_turn;
                 for (std::size_t idx = 0; idx < valid_tool_entries.size(); ++idx) {
                     const auto & e = valid_tool_entries[idx];
+                    const std::string_view content_sv = e.content();
                     const std::size_t orig_token_len = e.token_span.end - e.token_span.start;
                     bool replaced = false;
 
-                    if (config_.deduplicate_tool_outputs &&
-                        e.effective_content.size() >= config_.dedup_min_bytes) {
-                        std::string key;
-                        key.reserve(e.tool_name.size() + 1 + e.effective_content.size());
-                        key.append(e.tool_name);
-                        key.push_back('\0');
-                        key.append(e.effective_content);
-                        auto it_newest = newest_index.find(key);
-                        if (it_newest != newest_index.end() && it_newest->second > idx) {
-                            const std::string & target_call_id =
-                                valid_tool_entries[it_newest->second].call_id;
-                            std::string ref_json = "{\"_dedup_ref\":" + json_quote(target_call_id) +
-                                                   ",\"tool\":" + json_quote(e.tool_name) + "}";
-                            std::string quoted_ref = json_quote(ref_json);
-                            if (quoted_ref.size() < orig_token_len) {
-                                patches.push_back({e.token_span.start, e.token_span.end, std::move(quoted_ref)});
-                                ++result.stats.tool_outputs_deduplicated;
-                                replaced = true;
-                            }
+                    if (config_.deduplicate_tool_outputs && dedup_target[idx] != kNoTarget) {
+                        const std::string_view target_call_id =
+                            valid_tool_entries[dedup_target[idx]].call_id;
+                        std::string ref_json;
+                        ref_json.reserve(32 + target_call_id.size() + e.tool_name.size());
+                        ref_json.append("{\"_dedup_ref\":");
+                        ref_json.append(json_quote(target_call_id));
+                        ref_json.append(",\"tool\":");
+                        ref_json.append(json_quote(e.tool_name));
+                        ref_json.push_back('}');
+                        std::string quoted_ref = json_quote(ref_json);
+                        if (quoted_ref.size() < orig_token_len) {
+                            patches.push_back({e.token_span.start, e.token_span.end, std::move(quoted_ref)});
+                            ++result.stats.tool_outputs_deduplicated;
+                            replaced = true;
                         }
                     }
 
                     if (!replaced && config_.prune_old_tool_outputs &&
                         e.turn_index + config_.keep_recent_tool_turns < total_turns &&
-                        e.effective_content.size() >= config_.prune_min_bytes) {
+                        content_sv.size() >= config_.prune_min_bytes) {
                         const std::size_t preview_bytes = config_.prune_preview_bytes;
-                        const std::string_view head = utf8_prefix_safe(e.effective_content, preview_bytes);
+                        const std::string_view head = utf8_prefix_safe(content_sv, preview_bytes);
                         const std::string_view rem =
-                            (e.effective_content.size() > head.size())
-                                ? std::string_view(e.effective_content).substr(head.size())
+                            (content_sv.size() > head.size())
+                                ? content_sv.substr(head.size())
                                 : std::string_view{};
                         const std::string_view tail = utf8_suffix_safe(rem, preview_bytes);
                         const std::string_view middle =
@@ -1550,16 +1745,21 @@ OptimizationResult RequestOptimizer::optimize(
                                 : std::string_view{};
                         const std::vector<std::string> facts =
                             middle.empty() ? std::vector<std::string>{} : extract_salient_facts(middle, head, tail);
-                        std::string pruned_json =
-                            "{\"_pruned\":true,\"tool\":" + json_quote(e.tool_name) +
-                            ",\"original_bytes\":" + std::to_string(e.effective_content.size()) +
-                            ",\"head\":" + json_quote(head) +
-                            ",\"tail\":" + json_quote(tail);
+                        std::string pruned_json;
+                        pruned_json.reserve(96 + e.tool_name.size() + head.size() + tail.size());
+                        pruned_json.append("{\"_pruned\":true,\"tool\":");
+                        pruned_json.append(json_quote(e.tool_name));
+                        pruned_json.append(",\"original_bytes\":");
+                        pruned_json.append(std::to_string(content_sv.size()));
+                        pruned_json.append(",\"head\":");
+                        pruned_json.append(json_quote(head));
+                        pruned_json.append(",\"tail\":");
+                        pruned_json.append(json_quote(tail));
                         if (!facts.empty()) {
-                            pruned_json += ",\"facts\":[";
+                            pruned_json.append(",\"facts\":[");
                             for (std::size_t fi = 0; fi < facts.size(); ++fi) {
                                 if (fi > 0) pruned_json.push_back(',');
-                                pruned_json += json_quote(facts[fi]);
+                                pruned_json.append(json_quote(facts[fi]));
                             }
                             pruned_json.push_back(']');
                         }
@@ -1573,7 +1773,7 @@ OptimizationResult RequestOptimizer::optimize(
                     }
 
                     if (!replaced && (e.compacted || e.whitespace_normalized)) {
-                        std::string quoted_eff = json_quote(e.effective_content);
+                        std::string quoted_eff = json_quote(content_sv);
                         const std::string_view raw_orig =
                             request_json.substr(e.token_span.start, orig_token_len);
                         if (quoted_eff != raw_orig && quoted_eff.size() <= orig_token_len) {
@@ -1588,16 +1788,25 @@ OptimizationResult RequestOptimizer::optimize(
     }
 
     // 2. Tools pass: redundant schema field pruning, lossless schema minification, and canonical sorting.
-    if (req.has_tools && req.tools_is_array && !req.tools.empty() &&
-        (config_.compact_tool_schemas || config_.sort_tools_canonically ||
-         config_.prune_redundant_schema_fields)) {
-        std::vector<std::pair<std::string, std::string>> entries;
+    if (scan_opts.need_tools && req.has_tools && req.tools_is_array && !req.tools.empty()) {
+        struct ToolSlot {
+            std::string_view name;
+            std::string_view view;
+            std::string owned;
+
+            [[nodiscard]] std::string_view text() const noexcept {
+                return owned.empty() ? view : std::string_view(owned);
+            }
+        };
+        std::vector<ToolSlot> entries;
         entries.reserve(req.tools.size());
         bool any_schema_changed = false;
 
         for (const auto & t : req.tools) {
-            std::string_view raw = request_json.substr(t.raw_span.start, t.raw_span.end - t.raw_span.start);
-            std::string item(raw);
+            const std::string_view raw =
+                request_json.substr(t.raw_span.start, t.raw_span.end - t.raw_span.start);
+            ToolSlot slot{t.name.view(), raw, {}};
+            bool dumped_compact = false;
 
             if (config_.prune_redundant_schema_fields &&
                 (raw.find("$schema") != std::string_view::npos ||
@@ -1608,33 +1817,36 @@ OptimizationResult RequestOptimizer::optimize(
                     const std::uint64_t pruned = prune_schema_object(parsed_tool, "");
                     if (pruned > 0) {
                         std::string dumped = parsed_tool.dump();
-                        if (dumped.size() < item.size()) {
-                            item = std::move(dumped);
+                        if (dumped.size() < raw.size()) {
+                            slot.owned = std::move(dumped);
                             any_schema_changed = true;
+                            dumped_compact = true;
                             result.stats.schema_fields_pruned += pruned;
                         }
                     }
                 }
             }
 
-            if (config_.compact_tool_schemas) {
-                if (auto mini = minify_strict_json(item)) {
-                    if (*mini != item && mini->size() < item.size()) {
-                        item = std::move(*mini);
+            if (config_.compact_tool_schemas && !dumped_compact) {
+                const std::string_view cur = slot.text();
+                if (auto mini = minify_strict_json(cur)) {
+                    if (*mini != cur && mini->size() < cur.size()) {
+                        slot.owned = std::move(*mini);
                         any_schema_changed = true;
                         ++result.stats.schemas_compacted;
                     }
                 }
             }
-            entries.emplace_back(t.name, std::move(item));
+            entries.push_back(std::move(slot));
         }
 
+        std::vector<std::size_t> order;
         bool order_changed = false;
         if (config_.sort_tools_canonically && entries.size() > 1) {
-            std::vector<std::size_t> order(entries.size());
+            order.resize(entries.size());
             for (std::size_t i = 0; i < entries.size(); ++i) order[i] = i;
             std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-                return entries[a].first < entries[b].first;
+                return entries[a].name < entries[b].name;
             });
             for (std::size_t i = 0; i < order.size(); ++i) {
                 if (order[i] != i) {
@@ -1643,22 +1855,22 @@ OptimizationResult RequestOptimizer::optimize(
                 }
             }
             if (order_changed) {
-                std::vector<std::pair<std::string, std::string>> sorted;
-                sorted.reserve(entries.size());
-                for (std::size_t idx : order) {
-                    sorted.push_back(std::move(entries[idx]));
-                }
-                entries = std::move(sorted);
                 result.stats.tools_sorted = entries.size();
             }
         }
 
         if (any_schema_changed || order_changed) {
+            std::size_t total_len = 2 + (entries.size() > 1 ? entries.size() - 1 : 0);
+            for (const auto & e : entries) {
+                total_len += e.text().size();
+            }
             std::string rebuilt;
+            rebuilt.reserve(total_len);
             rebuilt.push_back('[');
             for (std::size_t i = 0; i < entries.size(); ++i) {
                 if (i > 0) rebuilt.push_back(',');
-                rebuilt.append(entries[i].second);
+                const std::size_t idx = order_changed ? order[i] : i;
+                rebuilt.append(entries[idx].text());
             }
             rebuilt.push_back(']');
             patches.push_back({req.tools_array.start, req.tools_array.end, std::move(rebuilt)});
@@ -1667,15 +1879,20 @@ OptimizationResult RequestOptimizer::optimize(
 
     // 3. Prefix/KV-cache controls & non-overriding quality defaults at root object.
     std::string tail_insertions;
-    auto append_root_kv = [&](std::string_view kv) {
+    tail_insertions.reserve(160);
+    auto begin_root_kv = [&]() {
         if (!(req.root_empty && tail_insertions.empty())) {
             tail_insertions.push_back(',');
         }
-        tail_insertions.append(kv);
+    };
+    auto append_root_kv = [&](std::string_view key_colon, std::string_view val) {
+        begin_root_kv();
+        tail_insertions.append(key_colon);
+        tail_insertions.append(val);
     };
 
     if (config_.ensure_cache_prompt && !req.has_cache_prompt) {
-        append_root_kv("\"cache_prompt\":true");
+        append_root_kv("\"cache_prompt\":", "true");
         result.stats.cache_prompt_injected = true;
     }
 
@@ -1683,7 +1900,7 @@ OptimizationResult RequestOptimizer::optimize(
         const std::string slot_str = std::to_string(*effective_slot);
         if (req.has_id_slot) {
             if (slot_override.has_value() && *slot_override >= 0) {
-                std::string_view cur = request_json.substr(
+                const std::string_view cur = request_json.substr(
                     req.id_slot_value.start, req.id_slot_value.end - req.id_slot_value.start);
                 if (cur != slot_str) {
                     patches.push_back({req.id_slot_value.start, req.id_slot_value.end, slot_str});
@@ -1691,14 +1908,15 @@ OptimizationResult RequestOptimizer::optimize(
                 }
             }
         } else {
-            append_root_kv("\"id_slot\":" + slot_str);
+            append_root_kv("\"id_slot\":", slot_str);
             result.stats.slot_assigned = true;
         }
     }
 
     if (effective_reasoning != ReasoningControl::Unset && !req.has_chat_template_kwargs) {
-        const char * enabled = (effective_reasoning == ReasoningControl::On) ? "true" : "false";
-        append_root_kv(std::string("\"chat_template_kwargs\":{\"enable_thinking\":") + enabled + "}");
+        begin_root_kv();
+        tail_insertions.append("\"chat_template_kwargs\":{\"enable_thinking\":");
+        tail_insertions.append((effective_reasoning == ReasoningControl::On) ? "true}" : "false}");
         result.stats.reasoning_overridden = true;
     }
 
@@ -1711,7 +1929,7 @@ OptimizationResult RequestOptimizer::optimize(
             structured_rf = (rf_sv.find("\"text\"") == std::string_view::npos);
         }
         const bool is_structured =
-            (req.has_tools && req.tools_is_array && !req.tools.empty()) || structured_rf;
+            (req.has_tools && req.tools_is_array && req.tools_nonempty) || structured_rf;
         const char * temp_val = "0.6";
         const char * top_p_val = "0.95";
         const char * min_p_val = "0.05";
@@ -1728,19 +1946,19 @@ OptimizationResult RequestOptimizer::optimize(
         }
         bool injected = false;
         if (!req.has_temperature) {
-            append_root_kv(std::string("\"temperature\":") + temp_val);
+            append_root_kv("\"temperature\":", temp_val);
             injected = true;
         }
         if (!req.has_top_p) {
-            append_root_kv(std::string("\"top_p\":") + top_p_val);
+            append_root_kv("\"top_p\":", top_p_val);
             injected = true;
         }
         if (!req.has_min_p) {
-            append_root_kv(std::string("\"min_p\":") + min_p_val);
+            append_root_kv("\"min_p\":", min_p_val);
             injected = true;
         }
         if (repeat_val != nullptr && !req.has_repeat_penalty) {
-            append_root_kv(std::string("\"repeat_penalty\":") + repeat_val);
+            append_root_kv("\"repeat_penalty\":", repeat_val);
             injected = true;
         }
         result.stats.sampling_defaults_injected = injected;

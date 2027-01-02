@@ -107,7 +107,215 @@ ParsedBaseUrl parse_base_url(std::string_view url) {
     return {std::string(scheme), std::move(host), port, std::move(base_path)};
 }
 
+bool is_json_ws(char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+// Fast-path top-level JSON object scanner that locates `"stream"` (if present) and the
+// closing `}` without constructing a nlohmann::json DOM tree. Returns false on any syntax
+// issue or non-object so the caller falls back to nlohmann::json::parse for exact errors.
+bool try_inject_stream_flag_fast(std::string_view src, bool stream, std::string & out) {
+    std::size_t pos = 0;
+    const std::size_t n = src.size();
+    auto skip_ws = [&]() noexcept {
+        while (pos < n && is_json_ws(src[pos])) ++pos;
+    };
+    auto skip_string = [&](std::string_view * unescaped_out = nullptr) noexcept -> bool {
+        if (pos >= n || src[pos] != '"') return false;
+        const std::size_t start = ++pos;
+        bool escaped = false;
+        while (pos < n) {
+            const unsigned char ch = static_cast<unsigned char>(src[pos]);
+            if (ch == '"') {
+                if (unescaped_out) {
+                    *unescaped_out = escaped ? std::string_view{} : src.substr(start, pos - start);
+                }
+                ++pos;
+                return true;
+            }
+            if (ch < 0x20u) return false;
+            if (ch == '\\') {
+                escaped = true;
+                ++pos;
+                if (pos >= n) return false;
+                ++pos;
+                continue;
+            }
+            ++pos;
+        }
+        return false;
+    };
+    auto skip_value = [&](auto && self, int depth) noexcept -> bool {
+        if (depth > 256 || pos >= n) return false;
+        const char ch = src[pos];
+        if (ch == '"') return skip_string();
+        if (ch == '{') {
+            ++pos;
+            skip_ws();
+            if (pos < n && src[pos] == '}') {
+                ++pos;
+                return true;
+            }
+            while (true) {
+                skip_ws();
+                if (!skip_string()) return false;
+                skip_ws();
+                if (pos >= n || src[pos] != ':') return false;
+                ++pos;
+                skip_ws();
+                if (!self(self, depth + 1)) return false;
+                skip_ws();
+                if (pos >= n) return false;
+                if (src[pos] == '}') {
+                    ++pos;
+                    return true;
+                }
+                if (src[pos] != ',') return false;
+                ++pos;
+            }
+        }
+        if (ch == '[') {
+            ++pos;
+            skip_ws();
+            if (pos < n && src[pos] == ']') {
+                ++pos;
+                return true;
+            }
+            while (true) {
+                skip_ws();
+                if (!self(self, depth + 1)) return false;
+                skip_ws();
+                if (pos >= n) return false;
+                if (src[pos] == ']') {
+                    ++pos;
+                    return true;
+                }
+                if (src[pos] != ',') return false;
+                ++pos;
+            }
+        }
+        if (ch == 't') {
+            if (src.substr(pos, 4) != "true") return false;
+            pos += 4;
+            return true;
+        }
+        if (ch == 'f') {
+            if (src.substr(pos, 5) != "false") return false;
+            pos += 5;
+            return true;
+        }
+        if (ch == 'n') {
+            if (src.substr(pos, 4) != "null") return false;
+            pos += 4;
+            return true;
+        }
+        if (ch == '-' || (ch >= '0' && ch <= '9')) {
+            if (src[pos] == '-') ++pos;
+            if (pos >= n) return false;
+            if (src[pos] == '0') {
+                ++pos;
+            } else if (src[pos] >= '1' && src[pos] <= '9') {
+                while (pos < n && src[pos] >= '0' && src[pos] <= '9') ++pos;
+            } else {
+                return false;
+            }
+            if (pos < n && src[pos] == '.') {
+                ++pos;
+                if (pos >= n || src[pos] < '0' || src[pos] > '9') return false;
+                while (pos < n && src[pos] >= '0' && src[pos] <= '9') ++pos;
+            }
+            if (pos < n && (src[pos] == 'e' || src[pos] == 'E')) {
+                ++pos;
+                if (pos < n && (src[pos] == '+' || src[pos] == '-')) ++pos;
+                if (pos >= n || src[pos] < '0' || src[pos] > '9') return false;
+                while (pos < n && src[pos] >= '0' && src[pos] <= '9') ++pos;
+            }
+            return true;
+        }
+        return false;
+    };
+
+    skip_ws();
+    if (pos >= n || src[pos] != '{') return false;
+    ++pos;
+    skip_ws();
+    const std::string_view desired = stream ? std::string_view("true") : std::string_view("false");
+    if (pos < n && src[pos] == '}') {
+        const std::size_t close_pos = pos++;
+        skip_ws();
+        if (pos != n) return false;
+        out.reserve(n + 16);
+        out.append(src.data(), close_pos);
+        out.append("\"stream\":");
+        out.append(desired);
+        out.append(src.data() + close_pos, n - close_pos);
+        return true;
+    }
+
+    bool found_stream = false;
+    std::size_t stream_val_start = 0;
+    std::size_t stream_val_end = 0;
+    std::size_t close_pos = 0;
+
+    while (true) {
+        skip_ws();
+        std::string_view key;
+        if (!skip_string(&key)) return false;
+        if (key.data() == nullptr) {
+            // Escaped top-level key could spell "stream"; defer to full parser.
+            return false;
+        }
+        skip_ws();
+        if (pos >= n || src[pos] != ':') return false;
+        ++pos;
+        skip_ws();
+        const std::size_t val_start = pos;
+        if (!skip_value(skip_value, 1)) return false;
+        const std::size_t val_end = pos;
+        if (key == "stream") {
+            if (found_stream) return false;
+            found_stream = true;
+            stream_val_start = val_start;
+            stream_val_end = val_end;
+        }
+        skip_ws();
+        if (pos >= n) return false;
+        if (src[pos] == '}') {
+            close_pos = pos++;
+            break;
+        }
+        if (src[pos] != ',') return false;
+        ++pos;
+    }
+    skip_ws();
+    if (pos != n) return false;
+
+    if (found_stream) {
+        const std::string_view cur = src.substr(stream_val_start, stream_val_end - stream_val_start);
+        if (cur == desired) {
+            out.assign(src);
+            return true;
+        }
+        out.reserve(n - (stream_val_end - stream_val_start) + desired.size());
+        out.append(src.data(), stream_val_start);
+        out.append(desired);
+        out.append(src.data() + stream_val_end, n - stream_val_end);
+        return true;
+    }
+
+    out.reserve(n + 10 + desired.size());
+    out.append(src.data(), close_pos);
+    out.append(",\"stream\":");
+    out.append(desired);
+    out.append(src.data() + close_pos, n - close_pos);
+    return true;
+}
+
 std::string inject_stream_flag(std::string_view json_payload, bool stream) {
+    std::string fast_out;
+    if (try_inject_stream_flag_fast(json_payload, stream, fast_out)) {
+        return fast_out;
+    }
     auto doc = nlohmann::json::parse(json_payload);
     if (!doc.is_object()) {
         throw std::invalid_argument("chat payload must be a JSON object");
@@ -149,6 +357,10 @@ struct ChatEndpoint::Impl {
     std::uint32_t timeout_ms = 120000;
     std::mutex mu;
     std::unique_ptr<httplib::Client> client;
+    std::mutex health_mu;
+    std::unique_ptr<httplib::Client> health_client;
+    std::uint32_t health_timeout_ms = 0;
+    bool health_reusable = false;
 
     httplib::Client & ensure_client() {
         if (!client) {
@@ -165,8 +377,33 @@ struct ChatEndpoint::Impl {
         return *client;
     }
 
+    httplib::Client & ensure_health_client(std::uint32_t h_timeout_ms) {
+        if (!health_client) {
+            const std::string h = (host == "::1") ? "[::1]" : host;
+            health_client = std::make_unique<httplib::Client>(h, port);
+            health_client->set_keep_alive(true);
+            health_client->set_tcp_nodelay(true);
+            health_client->set_follow_location(false);
+            health_timeout_ms = 0;
+        }
+        if (health_timeout_ms != h_timeout_ms) {
+            const auto t = std::chrono::milliseconds(h_timeout_ms);
+            health_client->set_connection_timeout(t);
+            health_client->set_read_timeout(t);
+            health_client->set_write_timeout(t);
+            health_timeout_ms = h_timeout_ms;
+        }
+        return *health_client;
+    }
+
     void reset_client() {
         client.reset();
+    }
+
+    void reset_health_client() {
+        health_client.reset();
+        health_timeout_ms = 0;
+        health_reusable = false;
     }
 };
 
@@ -193,16 +430,28 @@ ChatEndpoint::ChatEndpoint(ChatEndpoint &&) noexcept = default;
 ChatEndpoint & ChatEndpoint::operator=(ChatEndpoint &&) noexcept = default;
 
 bool ChatEndpoint::health(std::uint32_t timeout_ms) const {
-    const std::string host = (impl_->host == "::1") ? "[::1]" : impl_->host;
-    httplib::Client cli(host, impl_->port);
-    cli.set_connection_timeout(std::chrono::milliseconds(timeout_ms));
-    cli.set_read_timeout(std::chrono::milliseconds(timeout_ms));
     std::string health_path = "/health";
     if (!impl_->base_path.empty() && impl_->base_path != "/v1") {
         health_path = impl_->base_path + "/health";
     }
+    std::lock_guard lock(impl_->health_mu);
+    const bool was_reusable = impl_->health_reusable;
+    auto & cli = impl_->ensure_health_client(timeout_ms);
     auto res = cli.Get(health_path);
-    return res && res->status == 200;
+    if (!res && was_reusable) {
+        impl_->reset_health_client();
+        auto & retry_cli = impl_->ensure_health_client(timeout_ms);
+        res = retry_cli.Get(health_path);
+    }
+    if (!res) {
+        impl_->reset_health_client();
+        return false;
+    }
+    impl_->health_reusable = !iequals(res->get_header_value("Connection"), "close");
+    if (!impl_->health_reusable) {
+        impl_->reset_health_client();
+    }
+    return res->status == 200;
 }
 
 ChatResponse ChatEndpoint::complete(
@@ -257,7 +506,7 @@ void ChatEndpoint::stream_chat(
     if (impl_->scheme != "http") {
         throw std::runtime_error("only plain HTTP loopback/local endpoints are enabled in this build");
     }
-    const std::string body = inject_stream_flag(json_payload, true);
+    std::string body = inject_stream_flag(json_payload, true);
 
     std::lock_guard lock(impl_->mu);
     auto & cli = impl_->ensure_client();
@@ -265,7 +514,7 @@ void ChatEndpoint::stream_chat(
     httplib::Request req;
     req.method = "POST";
     req.path = impl_->base_path + "/chat/completions";
-    req.body = body;
+    req.body = std::move(body);
     req.set_header("Content-Type", "application/json");
     req.set_header("Accept", "text/event-stream");
     if (impl_->api_key.has_value() && !impl_->api_key->empty()) {
@@ -282,6 +531,20 @@ void ChatEndpoint::stream_chat(
     std::string error_body;
     std::string line_buf;
     std::string event_data;
+    line_buf.reserve(512);
+    event_data.reserve(512);
+
+    auto dispatch_payload = [&](std::string_view payload_view) -> bool {
+        if (payload_view == "[DONE]") {
+            saw_done = true;
+            return false;
+        }
+        if (!on_chunk(payload_view)) {
+            aborted = true;
+            return false;
+        }
+        return true;
+    };
 
     auto process_line = [&](std::string_view line) -> bool {
         if (!line.empty() && line.back() == '\r') {
@@ -289,17 +552,9 @@ void ChatEndpoint::stream_chat(
         }
         if (line.empty()) {
             if (!event_data.empty()) {
-                if (event_data == "[DONE]") {
-                    saw_done = true;
-                    event_data.clear();
-                    return false;
-                }
-                const bool cont = on_chunk(event_data);
+                const bool cont = dispatch_payload(event_data);
                 event_data.clear();
-                if (!cont) {
-                    aborted = true;
-                    return false;
-                }
+                return cont;
             }
         } else if (line.rfind("data:", 0) == 0) {
             std::string_view val = line.substr(5);
@@ -330,18 +585,54 @@ void ChatEndpoint::stream_chat(
             }
             return true;
         }
-        line_buf.append(data, len);
+        const std::string_view chunk(data, len);
         std::size_t pos = 0;
-        while (true) {
-            const std::size_t nl = line_buf.find('\n', pos);
-            if (nl == std::string::npos) {
-                if (pos > 0) line_buf.erase(0, pos);
+
+        if (!line_buf.empty()) {
+            const std::size_t nl = chunk.find('\n');
+            if (nl == std::string_view::npos) {
+                line_buf.append(chunk);
+                return true;
+            }
+            line_buf.append(chunk.data(), nl);
+            const bool cont = process_line(line_buf);
+            line_buf.clear();
+            if (!cont) return false;
+            pos = nl + 1;
+        }
+
+        while (pos < chunk.size()) {
+            const std::size_t nl = chunk.find('\n', pos);
+            if (nl == std::string_view::npos) {
+                line_buf.assign(chunk.data() + pos, chunk.size() - pos);
                 break;
             }
-            std::string_view line(line_buf.data() + pos, nl - pos);
+            std::string_view line(chunk.data() + pos, nl - pos);
             pos = nl + 1;
+            if (!line.empty() && line.back() == '\r') {
+                line.remove_suffix(1);
+            }
+            // Zero-copy fast path for standard single-line SSE `data: ...\n\n` frames.
+            if (event_data.empty() && line.rfind("data:", 0) == 0 && pos < chunk.size()) {
+                std::size_t blank_end = std::string_view::npos;
+                if (chunk[pos] == '\n') {
+                    blank_end = pos + 1;
+                } else if (chunk[pos] == '\r' && pos + 1 < chunk.size() && chunk[pos + 1] == '\n') {
+                    blank_end = pos + 2;
+                }
+                if (blank_end != std::string_view::npos) {
+                    std::string_view val = line.substr(5);
+                    if (!val.empty() && val.front() == ' ') {
+                        val.remove_prefix(1);
+                    }
+                    pos = blank_end;
+                    if (!val.empty() && !dispatch_payload(val)) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
             if (!process_line(line)) {
-                line_buf.erase(0, pos);
                 return false;
             }
         }

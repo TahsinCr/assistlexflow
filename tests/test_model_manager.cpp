@@ -473,3 +473,31 @@ ALF_TEST(model_manager_offline_cache_and_checksum) {
     ALF_CHECK_EQ(corrupted, ALF_ERR_CHECKSUM);
     ALF_CHECK_EQ(path[0], '\0');
 }
+
+ALF_TEST(model_manager_cached_catalog_lookup_and_multiblock_sha256) {
+    // Repeated lookups on embedded catalog use indexed cache consistently
+    const auto e1 = assistlexflow::find_catalog_entry("llm", "qwen3.5-2b-mtp", "");
+    const auto e2 = assistlexflow::find_catalog_entry("LLM", "QWEN3.5-2B-MTP", "");
+    ALF_CHECK(e1.has_value());
+    ALF_CHECK(e2.has_value());
+    ALF_CHECK_EQ(e1->filename, e2->filename);
+    ALF_CHECK_EQ(e1->max_context, 262144u);
+
+    // Multi-block (>64B) SHA-256 vector: 1000000 repetitions of 'a'
+    // FIPS 180-4 known digest: cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+    const auto tmp = make_temp_dir("sha_1m");
+    const auto million_a = tmp / "million_a.bin";
+    {
+        std::ofstream ofs(million_a, std::ios::binary);
+        const std::string chunk(10000, 'a');
+        for (int i = 0; i < 100; ++i) {
+            ofs.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+    }
+    const std::string digest = assistlexflow::compute_file_sha256(million_a);
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    ALF_CHECK_EQ(
+        digest,
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}

@@ -11,6 +11,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Size optimized JSON output for the retained data and create relay workers when starting the relay.
 - Cached `probe_hardware()` (TTL-backed GPU detection with live OS RAM refresh and Linux DRM sysfs VRAM fallback), added optimal `plan_server_config()` `batch_size`/`ubatch_size`, CPU `flash_attn=auto`, multi-slot `kv_unified`, speculative `draft_n_max`, and `_libs` plugin detection (`src/system.cpp`).
 - Reduced `LocalServerProcess` readiness latency and teardown overhead with adaptive backoff `wait_ready()` (10–80 ms), condition-variable zero-churn idle watchdog, async-signal-safe `fork()` argument preparation, process-group termination, cached VRAM estimates, and low-overhead cross-platform RSS queries (`/proc/<pid>/statm`, `proc_pidinfo`, `K32GetProcessMemoryInfo`) (`src/local_server.cpp`).
+- Accelerated `RequestOptimizer` (`src/optimizer.cpp`) with selective lazy JSON scanning, zero-copy `JsonStr` views and deferred string decoding, `string_view`-backed `SmallKeySet` overflow and `DedupKey` single-pass deduplication, zero-allocation `is_strict_json` validation, and index-sorted tool array rebuilding.
+- Reduced per-token streaming latency and allocations in `RelayServer` (`src/relay.cpp`) and `ChatEndpoint` (`src/client.cpp`) via double-buffered `StreamBridge` chunk swapping, a zero-DOM fast path and 2-byte anchor rejection in `SseRepetitionGuard`, atomic activity-callback gating, non-DOM `stream` flag injection, zero-copy single-line SSE dispatch, and keep-alive health client reuse.
+- Optimized `model_manager` and C API hot paths (`src/model_manager.cpp`, `src/c_api.cpp`) with a cached parsed catalog index (embedded + stat-validated `ASSISTLEXFLOW_CATALOG_PATH`), direct 64-byte block SHA-256 hashing with lookup-table hex formatting, single-read `.verified` sidecar checks, and stack-formatted `alf_server_base_url()`.
 
 ### Fixed
 
