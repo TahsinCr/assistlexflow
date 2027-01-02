@@ -25,7 +25,7 @@ struct alf_relay {
 };
 
 struct alf_server {
-    assistlexflow::LocalServerProcess impl;
+    std::shared_ptr<assistlexflow::LocalServerProcess> impl;
 };
 
 struct alf_cancel_token {
@@ -34,11 +34,11 @@ struct alf_cancel_token {
 
 namespace {
 
-thread_local std::string g_last_error;
+thread_local char g_last_error[2048]{};
 thread_local alf_status_t g_last_error_code = ALF_OK;
 
-void set_error(const char * msg, alf_status_t code = ALF_ERR_RUNTIME) {
-    g_last_error = msg ? msg : "";
+void set_error(const char * msg, alf_status_t code) noexcept {
+    std::snprintf(g_last_error, sizeof(g_last_error), "%s", msg ? msg : "");
     g_last_error_code = code;
 }
 
@@ -57,7 +57,7 @@ alf_status_t map_mm_error(assistlexflow::ModelManagerError err) {
     return ALF_ERR_RUNTIME;
 }
 
-alf_status_t classify_runtime_error(const std::string & msg) {
+alf_status_t classify_runtime_error(std::string_view msg) noexcept {
     if (msg.find("out of memory") != std::string::npos ||
         msg.find("Out of memory") != std::string::npos ||
         msg.find("OOM") != std::string::npos ||
@@ -187,15 +187,37 @@ assistlexflow::LocalServerConfig to_cpp_server(const alf_server_config_t & c) {
     return out;
 }
 
-alf_server_config_t read_compat_server_config(const alf_server_config_t * config) {
-    alf_server_config_t normalized = alf_server_config_default();
-    if (!config) return normalized;
-    const size_t copy_n = (config->struct_size < sizeof(alf_server_config_t))
-        ? config->struct_size
-        : sizeof(alf_server_config_t);
-    std::memcpy(&normalized, config, copy_n);
-    normalized.struct_size = sizeof(alf_server_config_t);
-    return normalized;
+bool valid_optimization_config(const alf_optimization_config_t & cfg) noexcept {
+    return cfg.struct_size == sizeof(cfg) &&
+           (cfg.compact_tools_count == 0 ||
+            (cfg.compact_tools && cfg.compact_tools_count <= PTRDIFF_MAX / sizeof(*cfg.compact_tools)));
+}
+
+// Called only from catch handlers. Reporting allocation failures must not allocate.
+alf_status_t current_error(alf_status_t fallback = ALF_ERR_RUNTIME) noexcept {
+    try {
+        throw;
+    } catch (const std::bad_alloc &) {
+        set_error("out of memory", ALF_ERR_OOM);
+    } catch (const std::invalid_argument & ex) {
+        set_error(ex.what(), ALF_ERR_INVALID_ARG);
+    } catch (const std::exception & ex) {
+        set_error(ex.what(), fallback == ALF_ERR_RUNTIME ? classify_runtime_error(ex.what()) : fallback);
+    } catch (...) {
+        set_error("unknown native exception", fallback);
+    }
+    return g_last_error_code;
+}
+
+assistlexflow::DownloadProgressFn progress_callback(alf_download_progress_cb_t cb, void * data) {
+    if (!cb) return {};
+    return [cb, data](std::uint64_t done, std::uint64_t total) noexcept {
+        try {
+            return cb(done, total, data) == 0;
+        } catch (...) {
+            return false;
+        }
+    };
 }
 
 }  // namespace
@@ -235,7 +257,7 @@ const char * alf_status_string(alf_status_t status) {
 }
 
 const char * alf_last_error(void) {
-    return g_last_error.c_str();
+    return g_last_error;
 }
 
 alf_status_t alf_last_error_code(void) {
@@ -244,12 +266,11 @@ alf_status_t alf_last_error_code(void) {
 
 alf_status_t alf_get_hardware_profile(alf_hardware_profile_t * out_profile) {
     if (!out_profile) {
-        set_error("out_profile must not be null");
+        set_error("out_profile must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    if (out_profile->struct_size != 0 &&
-        out_profile->struct_size != sizeof(alf_hardware_profile_t)) {
-        set_error("invalid alf_hardware_profile_t struct_size");
+    if (out_profile->struct_size < sizeof(alf_hardware_profile_t)) {
+        set_error("invalid alf_hardware_profile_t struct_size", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
@@ -268,9 +289,8 @@ alf_status_t alf_get_hardware_profile(alf_hardware_profile_t * out_profile) {
         copy_cstr(out_profile->best_backend, sizeof(out_profile->best_backend), hw.best_backend);
         copy_cstr(out_profile->gpu_name, sizeof(out_profile->gpu_name), hw.gpu_name);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
@@ -353,12 +373,12 @@ alf_status_t alf_optimizer_create(
     alf_optimizer_t ** out_optimizer
 ) {
     if (!out_optimizer) {
-        set_error("out_optimizer must not be null");
+        set_error("out_optimizer must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     *out_optimizer = nullptr;
-    if (config && config->struct_size != sizeof(alf_optimization_config_t)) {
-        set_error("invalid alf_optimization_config_t struct_size");
+    if (config && !valid_optimization_config(*config)) {
+        set_error("invalid optimization config size or tool array", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
@@ -367,9 +387,8 @@ alf_status_t alf_optimizer_create(
         auto * handle = new alf_optimizer{assistlexflow::RequestOptimizer(std::move(cpp_cfg))};
         *out_optimizer = handle;
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
@@ -401,12 +420,13 @@ alf_status_t alf_optimizer_optimize_request_ex(
     size_t * out_len,
     alf_optimization_stats_t * out_stats
 ) {
-    if (!optimizer || !input_json || !out_json) {
-        set_error("optimizer, input_json, and out_json must not be null");
+    if (out_json) *out_json = nullptr;
+    if (out_len) *out_len = 0;
+    if (out_stats) *out_stats = {};
+    if (!optimizer || !input_json || !out_json || input_len > PTRDIFF_MAX) {
+        set_error("invalid optimizer, JSON buffer or length", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    *out_json = nullptr;
-    if (out_len) *out_len = 0;
     try {
         const std::optional<std::int32_t> slot =
             (slot_override >= 0) ? std::optional<std::int32_t>(slot_override) : std::nullopt;
@@ -420,8 +440,8 @@ alf_status_t alf_optimizer_optimize_request_ex(
             std::string_view(input_json, input_len), slot, reasoning, profile);
         char * buf = static_cast<char *>(std::malloc(res.body.size() + 1));
         if (!buf) {
-            set_error("out of memory");
-            return ALF_ERR_RUNTIME;
+            set_error("out of memory", ALF_ERR_OOM);
+            return ALF_ERR_OOM;
         }
         std::memcpy(buf, res.body.data(), res.body.size());
         buf[res.body.size()] = '\0';
@@ -441,9 +461,8 @@ alf_status_t alf_optimizer_optimize_request_ex(
             out_stats->whitespace_normalized = res.stats.whitespace_normalized;
         }
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
@@ -452,14 +471,14 @@ void alf_string_free(char * ptr) {
 }
 
 alf_status_t alf_relay_create(const alf_relay_config_t * config, alf_relay_t ** out_relay) {
+    if (out_relay) *out_relay = nullptr;
     if (!config || !out_relay) {
-        set_error("config and out_relay must not be null");
+        set_error("config and out_relay must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    *out_relay = nullptr;
     if (config->struct_size != sizeof(alf_relay_config_t) ||
-        config->optimization.struct_size != sizeof(alf_optimization_config_t)) {
-        set_error("invalid config struct_size");
+        !valid_optimization_config(config->optimization)) {
+        set_error("invalid relay config size or tool array", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
@@ -474,31 +493,28 @@ alf_status_t alf_relay_create(const alf_relay_config_t * config, alf_relay_t ** 
         cpp_cfg.optimization = to_cpp_opt(config->optimization);
         *out_relay = new alf_relay{assistlexflow::RelayServer(std::move(cpp_cfg))};
         return ALF_OK;
-    } catch (const std::invalid_argument & ex) {
-        set_error(ex.what());
-        return ALF_ERR_INVALID_ARG;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
 alf_status_t alf_relay_start(alf_relay_t * relay) {
     if (!relay) {
-        set_error("relay must not be null");
+        set_error("relay must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
         relay->impl.start();
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
-void alf_relay_stop(alf_relay_t * relay) {
+void alf_relay_stop(alf_relay_t * relay) try {
     if (relay) relay->impl.stop();
+} catch (...) {
+    current_error();
 }
 
 void alf_relay_free(alf_relay_t * relay) {
@@ -511,7 +527,7 @@ uint16_t alf_relay_port(const alf_relay_t * relay) {
 
 alf_status_t alf_relay_get_stats(const alf_relay_t * relay, alf_relay_stats_t * out_stats) {
     if (!relay || !out_stats) {
-        set_error("relay and out_stats must not be null");
+        set_error("relay and out_stats must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     const auto s = relay->impl.stats();
@@ -531,99 +547,100 @@ alf_status_t alf_relay_get_stats(const alf_relay_t * relay, alf_relay_stats_t * 
 }
 
 alf_status_t alf_server_create(const alf_server_config_t * config, alf_server_t ** out_server) {
+    if (out_server) *out_server = nullptr;
     if (!config || !out_server) {
         set_error("config and out_server must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    *out_server = nullptr;
-    constexpr size_t kMinServerConfigSize = offsetof(alf_server_config_t, max_vram_mb);
-    if (config->struct_size < kMinServerConfigSize || config->struct_size > sizeof(alf_server_config_t)) {
+    if (config->struct_size != sizeof(*config)) {
         set_error("invalid alf_server_config_t struct_size", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        const alf_server_config_t compat = read_compat_server_config(config);
-        *out_server = new alf_server{assistlexflow::LocalServerProcess(to_cpp_server(compat))};
+        *out_server = new alf_server{std::make_shared<assistlexflow::LocalServerProcess>(to_cpp_server(*config))};
         return ALF_OK;
-    } catch (const std::invalid_argument & ex) {
-        set_error(ex.what(), ALF_ERR_INVALID_ARG);
-        return ALF_ERR_INVALID_ARG;
-    } catch (const std::exception & ex) {
-        const std::string msg = ex.what();
-        const alf_status_t code = classify_runtime_error(msg);
-        set_error(msg.c_str(), code);
-        return code;
+    } catch (...) {
+        return current_error();
     }
 }
 
 alf_status_t alf_server_start(alf_server_t * server, const char * log_file) {
     if (!server) {
-        set_error("server must not be null");
+        set_error("server must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
         std::optional<std::filesystem::path> log_path;
         if (log_file && log_file[0]) log_path = std::filesystem::path(log_file);
-        server->impl.start(std::move(log_path));
+        server->impl->start(std::move(log_path));
         return ALF_OK;
-    } catch (const std::invalid_argument & ex) {
-        set_error(ex.what());
-        return ALF_ERR_INVALID_ARG;
-    } catch (const std::exception & ex) {
-        set_error(ex.what());
-        return ALF_ERR_RUNTIME;
+    } catch (...) {
+        return current_error();
     }
 }
 
-int alf_server_wait_ready(alf_server_t * server, uint32_t timeout_ms) {
+int alf_server_wait_ready(alf_server_t * server, uint32_t timeout_ms) try {
     if (!server) return 0;
-    return server->impl.wait_ready(timeout_ms) ? 1 : 0;
+    return server->impl->wait_ready(timeout_ms) ? 1 : 0;
+} catch (...) {
+    current_error();
+    return 0;
 }
 
-void alf_server_stop(alf_server_t * server, uint32_t graceful_timeout_ms) {
-    if (server) server->impl.stop(graceful_timeout_ms);
+void alf_server_stop(alf_server_t * server, uint32_t graceful_timeout_ms) try {
+    if (server) server->impl->stop(graceful_timeout_ms);
+} catch (...) {
+    current_error();
 }
 
 void alf_server_free(alf_server_t * server) {
     delete server;
 }
 
-int alf_server_is_running(alf_server_t * server) {
-    return (server && server->impl.is_running()) ? 1 : 0;
+int alf_server_is_running(alf_server_t * server) try {
+    return (server && server->impl->is_running()) ? 1 : 0;
+} catch (...) {
+    current_error();
+    return 0;
 }
 
 uint16_t alf_server_port(const alf_server_t * server) {
-    return server ? server->impl.port() : 0;
+    return server ? server->impl->port() : 0;
 }
 
-alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap) {
+alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap) try {
+    if (out_buf && out_cap) *out_buf = 0;
     if (!server || !out_buf || out_cap == 0) {
-        set_error("server and valid output buffer are required");
+        set_error("server and valid output buffer are required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    const std::string url = server->impl.base_url();
+    const std::string url = server->impl->base_url();
     if (url.size() + 1 > out_cap) {
-        set_error("output buffer too small");
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     copy_cstr(out_buf, out_cap, url);
     return ALF_OK;
+} catch (...) {
+    return current_error();
 }
 
-void alf_relay_attach_server(alf_relay_t * relay, alf_server_t * server) {
+void alf_relay_attach_server(alf_relay_t * relay, alf_server_t * server) try {
     if (!relay) return;
     if (!server) {
         relay->impl.set_activity_callback({});
         return;
     }
-    relay->impl.set_activity_callback([server]() {
-        server->impl.touch_activity();
+    relay->impl.set_activity_callback([weak = std::weak_ptr(server->impl)] {
+        if (auto live = weak.lock()) live->touch_activity();
     });
+} catch (...) {
+    current_error();
 }
 
 alf_server_state_t alf_server_state(alf_server_t * server) {
     if (!server) return ALF_SERVER_STOPPED;
-    return static_cast<alf_server_state_t>(server->impl.state());
+    return static_cast<alf_server_state_t>(server->impl->state());
 }
 
 alf_status_t alf_server_switch_model(
@@ -635,39 +652,33 @@ alf_status_t alf_server_switch_model(
         set_error("server and new_config must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    constexpr size_t kMinServerConfigSize = offsetof(alf_server_config_t, max_vram_mb);
-    if (new_config->struct_size < kMinServerConfigSize || new_config->struct_size > sizeof(alf_server_config_t)) {
+    if (new_config->struct_size != sizeof(*new_config)) {
         set_error("invalid alf_server_config_t struct_size", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        const alf_server_config_t compat = read_compat_server_config(new_config);
-        const bool ok = server->impl.switch_model(to_cpp_server(compat), timeout_ms);
+        const bool ok = server->impl->switch_model(to_cpp_server(*new_config), timeout_ms);
         if (!ok) {
-            const std::string err = server->impl.last_error_text();
+            const std::string err = server->impl->last_error_text();
             const alf_status_t code = err.empty() ? ALF_ERR_MODEL_LOAD : classify_runtime_error(err);
             set_error(err.empty() ? "failed to switch model" : err.c_str(), code);
             return code;
         }
         return ALF_OK;
-    } catch (const std::invalid_argument & ex) {
-        set_error(ex.what(), ALF_ERR_INVALID_ARG);
-        return ALF_ERR_INVALID_ARG;
-    } catch (const std::exception & ex) {
-        const std::string msg = ex.what();
-        const alf_status_t code = classify_runtime_error(msg);
-        set_error(msg.c_str(), code);
-        return code;
+    } catch (...) {
+        return current_error();
     }
 }
 
-alf_status_t alf_server_unload(alf_server_t * server, uint32_t graceful_timeout_ms) {
+alf_status_t alf_server_unload(alf_server_t * server, uint32_t graceful_timeout_ms) try {
     if (!server) {
         set_error("server must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    server->impl.unload(graceful_timeout_ms);
+    server->impl->unload(graceful_timeout_ms);
     return ALF_OK;
+} catch (...) {
+    return current_error();
 }
 
 alf_status_t alf_server_ensure_loaded(alf_server_t * server, uint32_t timeout_ms) {
@@ -676,34 +687,31 @@ alf_status_t alf_server_ensure_loaded(alf_server_t * server, uint32_t timeout_ms
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        if (!server->impl.ensure_loaded(timeout_ms)) {
-            const std::string err = server->impl.last_error_text();
+        if (!server->impl->ensure_loaded(timeout_ms)) {
+            const std::string err = server->impl->last_error_text();
             const alf_status_t code = err.empty() ? ALF_ERR_MODEL_LOAD : classify_runtime_error(err);
             set_error(err.empty() ? "failed to load server model" : err.c_str(), code);
             return code;
         }
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        const std::string msg = ex.what();
-        const alf_status_t code = classify_runtime_error(msg);
-        set_error(msg.c_str(), code);
-        return code;
+    } catch (...) {
+        return current_error();
     }
 }
 
 void alf_server_touch_activity(alf_server_t * server) {
-    if (server) server->impl.touch_activity();
+    if (server) server->impl->touch_activity();
 }
 
 alf_status_t alf_server_get_resource_usage(
     alf_server_t * server,
     alf_resource_usage_t * out_usage
-) {
-    if (!server || !out_usage) {
-        set_error("server and out_usage must not be null", ALF_ERR_INVALID_ARG);
+) try {
+    if (!server || !out_usage || out_usage->struct_size < sizeof(*out_usage)) {
+        set_error("server and full-sized out_usage required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    const auto u = server->impl.resource_usage();
+    const auto u = server->impl->resource_usage();
     std::memset(out_usage, 0, sizeof(*out_usage));
     out_usage->struct_size = sizeof(alf_resource_usage_t);
     out_usage->state = static_cast<alf_server_state_t>(u.state);
@@ -714,10 +722,14 @@ alf_status_t alf_server_get_resource_usage(
     out_usage->vram_budget_is_advisory = u.vram_budget_is_advisory ? 1 : 0;
     out_usage->idle_elapsed_ms = u.idle_elapsed_ms;
     return ALF_OK;
+} catch (...) {
+    return current_error();
 }
 
 alf_cancel_token_t * alf_cancel_token_create(void) {
-    return new (std::nothrow) alf_cancel_token{};
+    auto * token = new (std::nothrow) alf_cancel_token{};
+    if (!token) set_error("out of memory", ALF_ERR_OOM);
+    return token;
 }
 
 void alf_cancel_token_cancel(alf_cancel_token_t * token) {
@@ -733,12 +745,12 @@ void alf_cancel_token_free(alf_cancel_token_t * token) {
 }
 
 alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len) {
+    if (out_json) *out_json = nullptr;
+    if (out_len) *out_len = 0;
     if (!out_json) {
         set_error("out_json must not be null", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
-    *out_json = nullptr;
-    if (out_len) *out_len = 0;
     try {
         const std::string json = assistlexflow::load_catalog_json();
         char * buf = static_cast<char *>(std::malloc(json.size() + 1));
@@ -751,13 +763,13 @@ alf_status_t alf_catalog_get_json(char ** out_json, size_t * out_len) {
         *out_json = buf;
         if (out_len) *out_len = json.size();
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_IO);
-        return ALF_ERR_IO;
+    } catch (...) {
+        return current_error(ALF_ERR_IO);
     }
 }
 
 alf_status_t alf_model_default_cache_root(char * out_buf, size_t out_cap) {
+    if (out_buf && out_cap) *out_buf = 0;
     if (!out_buf || out_cap == 0) {
         set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
@@ -770,16 +782,13 @@ alf_status_t alf_model_default_cache_root(char * out_buf, size_t out_cap) {
         }
         copy_cstr(out_buf, out_cap, dir);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_IO);
-        return ALF_ERR_IO;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error(ALF_ERR_IO);
     }
 }
 
 alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap) {
+    if (out_buf && out_cap) *out_buf = 0;
     if (!out_buf || out_cap == 0) {
         set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
@@ -792,16 +801,13 @@ alf_status_t alf_model_default_cache_dir(char * out_buf, size_t out_cap) {
         }
         copy_cstr(out_buf, out_cap, dir);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_IO);
-        return ALF_ERR_IO;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error(ALF_ERR_IO);
     }
 }
 
 alf_status_t alf_runtime_default_dir(const char * version, char * out_buf, size_t out_cap) {
+    if (out_buf && out_cap) *out_buf = 0;
     if (!out_buf || out_cap == 0) {
         set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
@@ -814,12 +820,8 @@ alf_status_t alf_runtime_default_dir(const char * version, char * out_buf, size_
         }
         copy_cstr(out_buf, out_cap, dir);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_IO);
-        return ALF_ERR_IO;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error(ALF_ERR_IO);
     }
 }
 
@@ -832,17 +834,13 @@ alf_status_t alf_runtime_ensure_server(
     char * out_path,
     size_t out_cap
 ) {
+    if (out_path && out_cap) *out_path = 0;
     if (!out_path || out_cap == 0) {
         set_error("valid output buffer is required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        assistlexflow::DownloadProgressFn prog;
-        if (on_progress) {
-            prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
-                return on_progress(dl, total, user_data) == 0;
-            };
-        }
+        auto prog = progress_callback(on_progress, user_data);
         const auto res = assistlexflow::ensure_llama_server_runtime(
             version ? version : "",
             cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
@@ -861,12 +859,8 @@ alf_status_t alf_runtime_ensure_server(
         }
         copy_cstr(out_path, out_cap, p);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error();
     }
 }
 
@@ -879,6 +873,7 @@ alf_status_t alf_model_resolve_cached(
     char * out_path,
     size_t out_cap
 ) {
+    if (out_path && out_cap) *out_path = 0;
     if (!name_or_family || !out_path || out_cap == 0) {
         set_error("name_or_family and valid output buffer are required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
@@ -903,12 +898,8 @@ alf_status_t alf_model_resolve_cached(
         }
         copy_cstr(out_path, out_cap, p);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error();
     }
 }
 
@@ -923,17 +914,13 @@ alf_status_t alf_model_download(
     char * out_path,
     size_t out_cap
 ) {
+    if (out_path && out_cap) *out_path = 0;
     if (!name_or_family || !out_path || out_cap == 0) {
         set_error("name_or_family and valid output buffer are required", ALF_ERR_INVALID_ARG);
         return ALF_ERR_INVALID_ARG;
     }
     try {
-        assistlexflow::DownloadProgressFn prog;
-        if (on_progress) {
-            prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
-                return on_progress(dl, total, user_data) == 0;
-            };
-        }
+        auto prog = progress_callback(on_progress, user_data);
         const auto res = assistlexflow::download_model(
             kind ? kind : "",
             name_or_family,
@@ -954,12 +941,8 @@ alf_status_t alf_model_download(
         }
         copy_cstr(out_path, out_cap, p);
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error();
     }
 }
 
@@ -986,12 +969,8 @@ alf_status_t alf_model_delete(
             return code;
         }
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error();
     }
 }
 
@@ -1014,12 +993,8 @@ alf_status_t alf_model_verify_sha256(
             return ALF_ERR_CHECKSUM;
         }
         return ALF_OK;
-    } catch (const std::exception & ex) {
-        set_error(ex.what(), ALF_ERR_IO);
-        return ALF_ERR_IO;
     } catch (...) {
-        set_error("unknown error", ALF_ERR_RUNTIME);
-        return ALF_ERR_RUNTIME;
+        return current_error(ALF_ERR_IO);
     }
 }
 

@@ -108,8 +108,8 @@ public:
     [[nodiscard]] bool is_running();
     [[nodiscard]] ServerState state() noexcept;
     [[nodiscard]] ResourceUsage resource_usage();
-    [[nodiscard]] std::uint16_t port() const noexcept { return config_.port; }
-    [[nodiscard]] std::intptr_t native_pid() const noexcept { return handle_; }
+    [[nodiscard]] std::uint16_t port() const noexcept { std::lock_guard lock(mu_); return config_.port; }
+    [[nodiscard]] std::intptr_t native_pid() const noexcept { std::lock_guard lock(mu_); return handle_; }
     [[nodiscard]] std::string base_url() const;
     [[nodiscard]] std::string last_error_text() const;
 
@@ -121,7 +121,7 @@ private:
 
     LocalServerConfig config_;
     std::optional<std::filesystem::path> last_log_file_;
-    std::mutex mu_;
+    mutable std::recursive_mutex mu_;
     std::intptr_t handle_ = -1;
     std::intptr_t job_handle_ = 0;
     std::optional<int> exit_code_;

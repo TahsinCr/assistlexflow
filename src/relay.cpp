@@ -328,7 +328,8 @@ struct RelayServer::Impl {
     std::unique_ptr<httplib::Server> server;
     std::thread accept_thread;
     std::atomic<bool> running{false};
-    std::uint16_t bound_port = 0;
+    std::mutex lifecycle_mu;
+    std::atomic<std::uint16_t> bound_port{0};
 
     // Pre-warmed worker pool for upstream POST/SSE operations.
     std::mutex work_mu;
@@ -382,7 +383,6 @@ struct RelayServer::Impl {
         server->set_read_timeout(timeout);
         server->set_write_timeout(timeout);
 
-        start_worker_pool();
         register_routes();
     }
 
@@ -850,9 +850,11 @@ struct RelayServer::Impl {
     }
 
     void start() {
+        std::lock_guard lock(lifecycle_mu);
         if (running.load(std::memory_order_acquire)) {
             return;
         }
+        if (accept_thread.joinable()) accept_thread.join();
         int port = 0;
         if (config.port == 0) {
             port = server->bind_to_any_port("127.0.0.1");
@@ -870,14 +872,27 @@ struct RelayServer::Impl {
             throw std::invalid_argument("relay and upstream must use different ports");
         }
         bound_port = static_cast<std::uint16_t>(port);
-        running.store(true, std::memory_order_release);
-        accept_thread = std::thread([this]() {
-            server->listen_after_bind();
+        try {
+            if (work_threads.empty()) {
+                work_stopping = false;
+                start_worker_pool();
+            }
+            running.store(true, std::memory_order_release);
+            accept_thread = std::thread([this]() {
+                server->listen_after_bind();
+                running.store(false, std::memory_order_release);
+                running.notify_all();
+            });
+        } catch (...) {
             running.store(false, std::memory_order_release);
-        });
+            server->stop();
+            stop_worker_pool();
+            throw;
+        }
     }
 
     void stop() {
+        std::lock_guard lock(lifecycle_mu);
         if (server) {
             server->stop();
         }
@@ -929,9 +944,7 @@ void RelayServer::stop() {
 
 void RelayServer::serve_forever() {
     start();
-    if (impl_->accept_thread.joinable()) {
-        impl_->accept_thread.join();
-    }
+    impl_->running.wait(true, std::memory_order_acquire);
 }
 
 bool RelayServer::is_running() const noexcept {

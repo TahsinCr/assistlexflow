@@ -13,7 +13,7 @@ export class RelayServer extends NativeHandle {
       enableRepetitionGuard: Boolean(config.enableRepetitionGuard),
       optimization: encodeOptConfig(config.optimization ?? {}),
     };
-    super(native.relayCreate(encoded), (h) => native.relayStop(h));
+    super(native.relayCreate(encoded), native.close);
   }
 
   start() {

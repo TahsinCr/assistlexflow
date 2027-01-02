@@ -191,9 +191,27 @@ static void finalize_server(napi_env env, void * data, void * hint) {
     }
 }
 
-static void * unwrap_ptr(napi_env env, napi_value val, const char * label) {
+static const napi_type_tag optimizer_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc41ULL};
+static const napi_type_tag relay_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc42ULL};
+static const napi_type_tag server_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc43ULL};
+
+static napi_value wrap_handle(napi_env env, void * ptr, const napi_type_tag * tag, napi_finalize release) {
+    napi_value obj = NULL;
+    if (napi_create_object(env, &obj) != napi_ok ||
+        napi_type_tag_object(env, obj, tag) != napi_ok ||
+        napi_wrap(env, obj, ptr, release, NULL, NULL) != napi_ok) {
+        release(env, ptr, NULL);
+        napi_throw_error(env, NULL, "Failed to wrap native handle");
+        return NULL;
+    }
+    return obj;
+}
+
+static void * unwrap_ptr(napi_env env, napi_value val, const napi_type_tag * tag, const char * label) {
+    bool matches = false;
     void * ptr = NULL;
-    if (napi_get_value_external(env, val, &ptr) != napi_ok || !ptr) {
+    if (napi_check_object_type_tag(env, val, tag, &matches) != napi_ok || !matches ||
+        napi_unwrap(env, val, &ptr) != napi_ok || !ptr) {
         napi_throw_type_error(env, NULL, label);
         return NULL;
     }
@@ -255,9 +273,7 @@ static napi_value js_optimizer_create(napi_env env, napi_callback_info info) {
     free_opt_cfg_storage(&storage);
     if (!check_alf(env, st)) return NULL;
 
-    napi_value ext = NULL;
-    napi_create_external(env, opt, finalize_optimizer, NULL, &ext);
-    return ext;
+    return wrap_handle(env, opt, &optimizer_tag, finalize_optimizer);
 }
 
 static napi_value js_optimizer_optimize(napi_env env, napi_callback_info info) {
@@ -268,7 +284,7 @@ static napi_value js_optimizer_optimize(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, NULL, "Expected (handle, requestJson, ...)");
         return NULL;
     }
-    alf_optimizer_t * opt = (alf_optimizer_t *)unwrap_ptr(env, args[0], "Invalid optimizer handle");
+    alf_optimizer_t * opt = (alf_optimizer_t *)unwrap_ptr(env, args[0], &optimizer_tag, "Invalid optimizer handle");
     if (!opt) return NULL;
 
     size_t in_len = 0;
@@ -330,15 +346,21 @@ static napi_value js_optimizer_optimize(napi_env env, napi_callback_info info) {
     return out;
 }
 
-static napi_value js_optimizer_free(napi_env env, napi_callback_info info) {
+static napi_value js_close(napi_env env, napi_callback_info info) {
     size_t argc = 1;
-    napi_value args[1] = {NULL};
-    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    if (argc < 1) return NULL;
+    napi_value obj = NULL;
     void * ptr = NULL;
-    if (napi_get_value_external(env, args[0], &ptr) == napi_ok && ptr) {
-        (void)ptr;
+    napi_get_cb_info(env, info, &argc, &obj, NULL, NULL);
+    const napi_type_tag * tags[] = {&optimizer_tag, &relay_tag, &server_tag};
+    const napi_finalize release[] = {finalize_optimizer, finalize_relay, finalize_server};
+    for (size_t i = 0; argc && i < 3; ++i) {
+        bool matches = false;
+        if (napi_check_object_type_tag(env, obj, tags[i], &matches) == napi_ok && matches) {
+            if (napi_remove_wrap(env, obj, &ptr) == napi_ok) release[i](env, ptr, NULL);
+            return NULL;
+        }
     }
+    napi_throw_type_error(env, NULL, "Invalid native handle");
     return NULL;
 }
 
@@ -378,16 +400,14 @@ static napi_value js_relay_create(napi_env env, napi_callback_info info) {
     free_opt_cfg_storage(&storage);
     if (!check_alf(env, st)) return NULL;
 
-    napi_value ext = NULL;
-    napi_create_external(env, relay, finalize_relay, NULL, &ext);
-    return ext;
+    return wrap_handle(env, relay, &relay_tag, finalize_relay);
 }
 
 static napi_value js_relay_start(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], "Invalid relay handle");
+    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
     if (!relay) return NULL;
     check_alf(env, alf_relay_start(relay));
     return NULL;
@@ -397,7 +417,7 @@ static napi_value js_relay_stop(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], "Invalid relay handle");
+    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
     if (relay) alf_relay_stop(relay);
     return NULL;
 }
@@ -406,7 +426,7 @@ static napi_value js_relay_port(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], "Invalid relay handle");
+    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
     if (!relay) return NULL;
     napi_value out = NULL;
     napi_create_uint32(env, alf_relay_port(relay), &out);
@@ -417,7 +437,7 @@ static napi_value js_relay_stats(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], "Invalid relay handle");
+    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
     if (!relay) return NULL;
     alf_relay_stats_t s;
     memset(&s, 0, sizeof(s));
@@ -503,16 +523,14 @@ static napi_value js_server_create(napi_env env, napi_callback_info info) {
     free(draft);
     if (!check_alf(env, st)) return NULL;
 
-    napi_value ext = NULL;
-    napi_create_external(env, srv, finalize_server, NULL, &ext);
-    return ext;
+    return wrap_handle(env, srv, &server_tag, finalize_server);
 }
 
 static napi_value js_server_start(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     char * log_file = (argc >= 2) ? dup_js_str(env, args[1], NULL) : NULL;
     const alf_status_t st = alf_server_start(srv, log_file);
@@ -525,7 +543,7 @@ static napi_value js_server_wait_ready(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     uint32_t timeout_ms = 300000;
     if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
@@ -538,7 +556,7 @@ static napi_value js_server_stop(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     uint32_t timeout_ms = 10000;
     if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
@@ -550,7 +568,7 @@ static napi_value js_server_is_running(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     napi_value out = NULL;
     napi_get_boolean(env, alf_server_is_running(srv) != 0, &out);
@@ -561,7 +579,7 @@ static napi_value js_server_port(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     napi_value out = NULL;
     napi_create_uint32(env, alf_server_port(srv), &out);
@@ -572,7 +590,7 @@ static napi_value js_server_base_url(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], "Invalid server handle");
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
     char buf[128];
     if (!check_alf(env, alf_server_base_url(srv, buf, sizeof(buf)))) return NULL;
@@ -589,12 +607,16 @@ static napi_value js_server_base_url(napi_env env, napi_callback_info info) {
     } while (0)
 
 static napi_value init_module(napi_env env, napi_value exports) {
+    if (alf_abi_version() != ALF_ABI_VERSION) {
+        napi_throw_error(env, NULL, "AssistLexFlow native ABI mismatch");
+        return NULL;
+    }
     ALF_REG("version", js_version);
     ALF_REG("abiVersion", js_abi_version);
     ALF_REG("hardwareProfile", js_hardware_profile);
     ALF_REG("optimizerCreate", js_optimizer_create);
     ALF_REG("optimizerOptimize", js_optimizer_optimize);
-    ALF_REG("optimizerFree", js_optimizer_free);
+    ALF_REG("close", js_close);
     ALF_REG("relayCreate", js_relay_create);
     ALF_REG("relayStart", js_relay_start);
     ALF_REG("relayStop", js_relay_stop);

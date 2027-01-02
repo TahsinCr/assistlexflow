@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import json
 from ctypes import byref, c_char_p, c_size_t, c_void_p, string_at
+from threading import RLock
 from typing import Any
 
-from ._native import AlfOptimizationConfig, AlfOptimizationStats, check, lib
-from .types import OptimizationConfig, OptimizationStats, ReasoningControl, SamplingProfile
+from ._native import AlfOptimizationConfig, AlfOptimizationStats, check, lib, serialized
+from .types import (
+    OptimizationConfig,
+    OptimizationStats,
+    ReasoningControl,
+    SamplingProfile,
+)
 
 
 def _reasoning_to_c(val: ReasoningControl | str | None) -> int:
@@ -66,11 +72,12 @@ def to_c_opt_config(cfg: OptimizationConfig | None) -> tuple[AlfOptimizationConf
 
 class RequestOptimizer:
     def __init__(self, config: OptimizationConfig | None = None) -> None:
+        self._lock = RLock()
         self._handle = c_void_p()
-        c_cfg, keepalive = to_c_opt_config(config)
-        self._keepalive = keepalive
+        c_cfg, _keepalive = to_c_opt_config(config)
         check(lib().alf_optimizer_create(byref(c_cfg), byref(self._handle)))
 
+    @serialized
     def close(self) -> None:
         if getattr(self, "_handle", None) and self._handle.value:
             lib().alf_optimizer_free(self._handle)
@@ -88,6 +95,7 @@ class RequestOptimizer:
     def __exit__(self, *_args: Any) -> None:
         self.close()
 
+    @serialized
     def optimize(
         self,
         payload: str | dict[str, Any],

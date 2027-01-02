@@ -22,8 +22,8 @@ def run(*args: str, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None
 
 
 def installed_env(stage: Path) -> dict[str, str]:
-    library_name = {"Windows": "assistlexflow.dll", "Darwin": "libassistlexflow.dylib"}.get(
-        platform.system(), "libassistlexflow.so"
+    library_name = {"Windows": "assistlexflow-2.dll", "Darwin": "libassistlexflow.2.dylib"}.get(
+        platform.system(), "libassistlexflow.so.2"
     )
     library = next(stage.rglob(library_name))
     addon = next(stage.rglob("assistlexflow_node.node"))

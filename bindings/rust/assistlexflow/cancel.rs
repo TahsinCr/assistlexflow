@@ -37,6 +37,7 @@ impl Default for CancelToken {
 
 impl CancelToken {
     pub fn new() -> Self {
+        crate::error::check_abi().expect("incompatible AssistLexFlow library");
         let ptr = unsafe { sys::alf_cancel_token_create() };
         assert!(!ptr.is_null(), "failed to allocate alf_cancel_token_t");
         Self {

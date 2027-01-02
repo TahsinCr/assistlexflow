@@ -23,14 +23,28 @@ extern "C" {
 #endif
 
 #define ALF_VERSION_STRING "1.1.1"
-#define ALF_ABI_VERSION_MAJOR 1
-#define ALF_ABI_VERSION_MINOR 1
-#define ALF_ABI_VERSION_PATCH 1
+#define ALF_ABI_VERSION_MAJOR 2
+#define ALF_ABI_VERSION_MINOR 0
+#define ALF_ABI_VERSION_PATCH 0
 #define ALF_ABI_VERSION \
     (((uint32_t)ALF_ABI_VERSION_MAJOR << 16) | \
      ((uint32_t)ALF_ABI_VERSION_MINOR << 8)  | \
      ((uint32_t)ALF_ABI_VERSION_PATCH))
 
+/* Check alf_abi_version() for exact equality before using records.
+ * Handles are owned by the caller. Free once with the matching free function
+ * after calls finish. Serialize lifecycle operations. Cancellation and queries
+ * of a live cancel token may run concurrently. Relay attachment is non-owning.
+ * Inputs (including compact_tools_count pointers) are borrowed during calls.
+ * JSON results belong to the caller (alf_string_free). Version and status
+ * strings are static. Last error text is borrowed until this thread's next error.
+ *
+ * Initialize configs with their default functions. These by-value layouts,
+ * including the embedded relay optimization config, require exact sizes.
+ * Set hardware and resource output struct_size to caller capacity (at least
+ * sizeof the current record). Only the known prefix is written. Stats have
+ * fixed size. Any change to fixed layouts or array stride requires a new ABI.
+ */
 typedef struct alf_optimizer alf_optimizer_t;
 typedef struct alf_relay alf_relay_t;
 typedef struct alf_server alf_server_t;
@@ -42,7 +56,6 @@ typedef enum alf_status_t {
     ALF_ERR_IO = 2,
     ALF_ERR_JSON = 3,
     ALF_ERR_RUNTIME = 4,
-    /* Added in ABI 1.1.0 (numeric values 0..4 preserved) */
     ALF_ERR_OOM = 5,
     ALF_ERR_MODEL_LOAD = 6,
     ALF_ERR_CONTEXT_OVERFLOW = 7,
@@ -76,6 +89,11 @@ typedef enum alf_server_state_t {
     ALF_SERVER_IDLE_UNLOADED = 3,
     ALF_SERVER_FAILED = 4
 } alf_server_state_t;
+
+/* Reject incompatible short-enum compiler modes even in C99. */
+typedef char alf_check_enum_widths[
+    sizeof(alf_status_t) == 4 && sizeof(alf_device_type_t) == 4 &&
+    sizeof(alf_backend_mode_t) == 4 && sizeof(alf_server_state_t) == 4 ? 1 : -1];
 
 typedef struct alf_hardware_profile_t {
     uint32_t struct_size;
@@ -182,7 +200,6 @@ typedef struct alf_server_config_t {
     int mlock;
     int no_kv_offload;
     int32_t oom_score_adj;     /* < -1000 => disabled; default 900 */
-    /* Added in ABI 1.1.0 (guarded by struct_size; existing offsets unchanged) */
     uint32_t max_vram_mb;      /* 0 => auto; advisory/best-effort VRAM budget */
     uint32_t max_threads;      /* 0 => auto; upper bound on CPU threads */
     int32_t device_index;      /* < 0 => auto */
@@ -201,7 +218,8 @@ typedef struct alf_resource_usage_t {
     uint64_t idle_elapsed_ms;
 } alf_resource_usage_t;
 
-/* Return 0 to continue downloading, non-zero to cancel. */
+/* Called serially, possibly on worker threads, only during the operation.
+ * Return zero to continue or nonzero to cancel. Do not unwind across C. */
 typedef int (*alf_download_progress_cb_t)(
     uint64_t downloaded_bytes,
     uint64_t total_bytes,
@@ -265,7 +283,6 @@ ALF_API int alf_server_is_running(alf_server_t * server);
 ALF_API uint16_t alf_server_port(const alf_server_t * server);
 ALF_API alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap);
 
-/* Added in ABI 1.1.0: lifecycle, keep-warm / idle-unload, model switching, and resource telemetry */
 ALF_API alf_server_state_t alf_server_state(alf_server_t * server);
 ALF_API alf_status_t alf_server_switch_model(
     alf_server_t * server,
@@ -280,7 +297,6 @@ ALF_API alf_status_t alf_server_get_resource_usage(
     alf_resource_usage_t * out_usage
 );
 
-/* Added in ABI 1.1.0: cancel token & unified model catalog / download / cache management */
 ALF_API alf_cancel_token_t * alf_cancel_token_create(void);
 ALF_API void alf_cancel_token_cancel(alf_cancel_token_t * token);
 ALF_API int alf_cancel_token_is_cancelled(const alf_cancel_token_t * token);

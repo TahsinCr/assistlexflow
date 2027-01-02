@@ -376,6 +376,7 @@ void LocalServerProcess::touch_activity() noexcept {
 }
 
 ServerState LocalServerProcess::state() noexcept {
+    std::lock_guard lifecycle(mu_);
     const auto st = static_cast<ServerState>(state_.load(std::memory_order_acquire));
     if ((st == ServerState::Warm || st == ServerState::Loading) && !is_running()) {
         return ServerState::Failed;
@@ -384,6 +385,7 @@ ServerState LocalServerProcess::state() noexcept {
 }
 
 std::string LocalServerProcess::last_error_text() const {
+    std::lock_guard lifecycle(mu_);
     return last_error_text_;
 }
 
@@ -412,7 +414,9 @@ void LocalServerProcess::start_watchdog() {
         while (!watchdog_stop_.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (watchdog_stop_.load(std::memory_order_acquire)) break;
-            if (config_.idle_timeout_ms == 0) continue;
+            // stop_watchdog can join us while the lifecycle lock is held.
+            std::unique_lock lock(mu_, std::try_to_lock);
+            if (!lock || watchdog_stop_.load(std::memory_order_acquire)) continue;
             if (state_.load(std::memory_order_acquire) != static_cast<int>(ServerState::Warm)) continue;
             const std::uint64_t last = last_activity_ms_.load(std::memory_order_relaxed);
             const std::uint64_t cur = now_ms();
@@ -431,18 +435,13 @@ void LocalServerProcess::stop_watchdog() {
 }
 
 void LocalServerProcess::unload(std::uint32_t graceful_timeout_ms) {
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (handle_ <= 0) {
-            state_.store(static_cast<int>(ServerState::IdleUnloaded), std::memory_order_release);
-            return;
-        }
-    }
-    stop(graceful_timeout_ms);
+    std::lock_guard lifecycle(mu_);
+    if (handle_ > 0) stop(graceful_timeout_ms);
     state_.store(static_cast<int>(ServerState::IdleUnloaded), std::memory_order_release);
 }
 
 bool LocalServerProcess::ensure_loaded(std::uint32_t timeout_ms) {
+    std::lock_guard lifecycle(mu_);
     touch_activity();
     if (is_running() && state_.load(std::memory_order_acquire) == static_cast<int>(ServerState::Warm)) {
         return true;
@@ -454,17 +453,16 @@ bool LocalServerProcess::ensure_loaded(std::uint32_t timeout_ms) {
 }
 
 bool LocalServerProcess::switch_model(LocalServerConfig new_config, std::uint32_t timeout_ms) {
+    std::lock_guard lifecycle(mu_);
     stop_watchdog();
     stop(5000);
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        config_ = std::move(new_config);
-    }
+    config_ = std::move(new_config);
     start(last_log_file_);
     return wait_ready(timeout_ms);
 }
 
 ResourceUsage LocalServerProcess::resource_usage() {
+    std::lock_guard lifecycle(mu_);
     ResourceUsage u;
     u.state = state();
     u.vram_budget_mb = config_.max_vram_mb;
@@ -495,12 +493,14 @@ ResourceUsage LocalServerProcess::resource_usage() {
 }
 
 std::string LocalServerProcess::base_url() const {
+    std::lock_guard lifecycle(mu_);
     return "http://127.0.0.1:" + std::to_string(config_.port) + "/v1";
 }
 
 #ifndef _WIN32
 
 void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
+    std::lock_guard lifecycle(mu_);
     if (handle_ > 0) {
         throw std::runtime_error("llama-server process already started");
     }
@@ -586,6 +586,7 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
 }
 
 bool LocalServerProcess::is_running() {
+    std::lock_guard lifecycle(mu_);
     if (handle_ <= 0) return false;
     int status = 0;
     const pid_t res = ::waitpid(static_cast<pid_t>(handle_), &status, WNOHANG);
@@ -604,6 +605,13 @@ bool LocalServerProcess::is_running() {
 }
 
 int LocalServerProcess::wait_exit() {
+    std::unique_lock lifecycle(mu_);
+    // A warm server may be reaped by its idle watchdog while the CLI waits.
+    while (watchdog_.joinable() && watchdog_.get_id() != std::this_thread::get_id() && is_running()) {
+        lifecycle.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        lifecycle.lock();
+    }
     if (handle_ <= 0) {
         return exit_code_.value_or(0);
     }
@@ -625,6 +633,7 @@ int LocalServerProcess::wait_exit() {
 }
 
 void LocalServerProcess::stop(std::uint32_t graceful_timeout_ms) {
+    std::lock_guard lifecycle(mu_);
     if (watchdog_.get_id() != std::this_thread::get_id()) {
         stop_watchdog();
     }
@@ -685,6 +694,7 @@ std::string quote_windows_arg(const std::string & arg) {
 }  // namespace
 
 void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
+    std::lock_guard lifecycle(mu_);
     if (handle_ > 0) {
         throw std::runtime_error("llama-server process already started");
     }
@@ -767,6 +777,7 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
 }
 
 bool LocalServerProcess::is_running() {
+    std::lock_guard lifecycle(mu_);
     if (handle_ <= 0) return false;
     HANDLE proc = reinterpret_cast<HANDLE>(handle_);
     const DWORD wait = WaitForSingleObject(proc, 0);
@@ -784,6 +795,13 @@ bool LocalServerProcess::is_running() {
 }
 
 int LocalServerProcess::wait_exit() {
+    std::unique_lock lifecycle(mu_);
+    // A warm server may be reaped by its idle watchdog while the CLI waits.
+    while (watchdog_.joinable() && watchdog_.get_id() != std::this_thread::get_id() && is_running()) {
+        lifecycle.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        lifecycle.lock();
+    }
     if (handle_ <= 0) {
         return exit_code_.value_or(0);
     }
@@ -802,6 +820,7 @@ int LocalServerProcess::wait_exit() {
 }
 
 void LocalServerProcess::stop(std::uint32_t) {
+    std::lock_guard lifecycle(mu_);
     if (watchdog_.get_id() != std::this_thread::get_id()) {
         stop_watchdog();
     }
@@ -820,6 +839,7 @@ void LocalServerProcess::stop(std::uint32_t) {
 #endif
 
 bool LocalServerProcess::wait_ready(std::uint32_t timeout_ms) {
+    std::lock_guard lifecycle(mu_);
     ChatEndpoint client("http://127.0.0.1:" + std::to_string(config_.port) + "/v1", std::nullopt, 1000);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {

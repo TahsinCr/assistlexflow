@@ -49,7 +49,7 @@ For manual/offline native archive extraction from [GitHub Releases][version-url]
 | --- | --- | --- |
 | Linux x86-64 | `lib/libassistlexflow.so` | `lib/assistlexflow/assistlexflow_node.node` |
 | macOS arm64 | `lib/libassistlexflow.dylib` | `lib/assistlexflow/assistlexflow_node.node` |
-| Windows x86-64 | `bin/assistlexflow.dll` | `bin/assistlexflow_node.node` |
+| Windows x86-64 | `bin/assistlexflow-2.dll` | `bin/assistlexflow_node.node` |
 
 ```sh
 export ASSISTLEXFLOW_LIB=/path/to/assistlexflow/lib/libassistlexflow.so

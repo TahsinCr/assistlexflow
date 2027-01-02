@@ -185,10 +185,16 @@ add_library(assistlexflow ${_ALF_LIB_TYPE}
 add_library(assistlexflow::assistlexflow ALIAS assistlexflow)
 add_library(alf::assistlexflow ALIAS assistlexflow)
 target_compile_features(assistlexflow PUBLIC cxx_std_20)
+set(_alf_header "${CMAKE_CURRENT_SOURCE_DIR}/include/assistlexflow/assistlexflow.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_alf_header}")
+foreach(part MAJOR MINOR PATCH)
+    file(STRINGS "${_alf_header}" line REGEX "^#define ALF_ABI_VERSION_${part} [0-9]+$")
+    string(REGEX MATCH "[0-9]+$" ALF_ABI_${part} "${line}")
+endforeach()
 set_target_properties(assistlexflow PROPERTIES
     CXX_EXTENSIONS OFF
-    VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+    VERSION ${ALF_ABI_MAJOR}.${ALF_ABI_MINOR}.${ALF_ABI_PATCH}
+    SOVERSION ${ALF_ABI_MAJOR}
     WINDOWS_EXPORT_ALL_SYMBOLS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
@@ -198,6 +204,7 @@ set_target_properties(assistlexflow PROPERTIES
 if(ALF_BUILD_SHARED)
     target_compile_definitions(assistlexflow PRIVATE ALF_BUILD_SHARED)
     if(WIN32)
+        set_target_properties(assistlexflow PROPERTIES OUTPUT_NAME "assistlexflow-${ALF_ABI_MAJOR}")
         target_compile_definitions(assistlexflow PUBLIC ALF_USE_SHARED)
     endif()
 endif()

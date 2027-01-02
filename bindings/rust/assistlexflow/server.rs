@@ -166,6 +166,7 @@ impl ServerConfig {
         let c_spec = opt_cstr(&self.spec_type)?;
         let c_draft = opt_pstr(&self.draft_model)?;
 
+        crate::error::check_abi()?;
         let mut raw = unsafe { sys::alf_server_config_default() };
         raw.model = c_model.as_ptr();
         raw.server = c_server.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());

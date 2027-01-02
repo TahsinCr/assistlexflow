@@ -16,7 +16,7 @@ import {
 
 test('runtime version and hardware profile', () => {
   assert.equal(version(), '1.1.1');
-  assert.equal(abiVersion(), 0x010101);
+  assert.equal(abiVersion(), 0x020000);
   const hw = hardwareProfile();
   assert.ok(hw.cpuCores >= 1);
   assert.ok(hw.ramTotalMb > 0);
@@ -24,8 +24,8 @@ test('runtime version and hardware profile', () => {
 
   const caps = capabilities();
   assert.equal(caps.version, '1.1.1');
-  assert.equal(caps.abiVersion, '1.1.1');
-  assert.equal(caps.abiVersionCode, 0x010101);
+  assert.equal(caps.abiVersion, '2.0.0');
+  assert.equal(caps.abiVersionCode, 0x020000);
 
   assert.ok(DEFAULT_CATALOG.length >= 100);
   const reg = new ModelRegistry();
@@ -146,4 +146,14 @@ test('relay roundtrip and stats', async () => {
     relay.close();
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+test('native handles reject cross-type use and release once', async () => {
+  const { native } = await import('../src/_addon.mjs');
+  const opt = new RequestOptimizer();
+  const handle = opt._h;
+  assert.throws(() => native.serverPort(handle), /Invalid server handle/);
+  opt.close();
+  opt.close();
+  assert.throws(() => native.optimizerOptimize(handle, '{}'), /Invalid optimizer handle/);
 });

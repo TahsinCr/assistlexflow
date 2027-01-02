@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import os
 import sys
+from collections.abc import Callable
 from ctypes import (
     CDLL,
     POINTER,
@@ -20,9 +21,23 @@ from ctypes import (
     c_void_p,
 )
 from ctypes.util import find_library
+from functools import wraps
 from pathlib import Path
+from typing import Any, TypeVar, cast
 
-EXPECTED_ABI_VERSION = (1 << 16) | (1 << 8) | 1
+_Method = TypeVar("_Method", bound=Callable[..., Any])
+
+
+def serialized(method: _Method) -> _Method:
+    """Keep close from releasing a handle while ctypes has dropped the GIL."""
+    @wraps(method)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return cast(_Method, call)
+
+
+EXPECTED_ABI_VERSION = 0x020000
 _DLL_DIR_HANDLES: list[object] = []
 
 
@@ -34,10 +49,10 @@ class AssistLexFlowError(RuntimeError):
 
 def _lib_names() -> list[str]:
     if sys.platform == "win32":
-        return ["assistlexflow.dll", "libassistlexflow.dll"]
+        return ["assistlexflow-2.dll", "libassistlexflow-2.dll"]
     if sys.platform == "darwin":
-        return ["libassistlexflow.dylib"]
-    return ["libassistlexflow.so"]
+        return ["libassistlexflow.2.dylib", "libassistlexflow.dylib"]
+    return ["libassistlexflow.so.2", "libassistlexflow.so"]
 
 
 def _register_dll_dir(path: Path) -> None:
@@ -285,23 +300,23 @@ def lib() -> CDLL:
 
     cdll = ctypes.CDLL(_find_library())
 
-    cdll.alf_version.argtypes = []
-    cdll.alf_version.restype = c_char_p
-
     cdll.alf_abi_version.argtypes = []
     cdll.alf_abi_version.restype = c_uint32
-
-    cdll.alf_status_string.argtypes = [c_int]
-    cdll.alf_status_string.restype = c_char_p
-
-    cdll.alf_last_error.argtypes = []
-    cdll.alf_last_error.restype = c_char_p
 
     abi = int(cdll.alf_abi_version())
     if abi != EXPECTED_ABI_VERSION:
         raise RuntimeError(
             f"AssistLexFlow library ABI mismatch: got 0x{abi:06x}, expected 0x{EXPECTED_ABI_VERSION:06x}"
         )
+
+    cdll.alf_version.argtypes = []
+    cdll.alf_version.restype = c_char_p
+
+    cdll.alf_status_string.argtypes = [c_int]
+    cdll.alf_status_string.restype = c_char_p
+
+    cdll.alf_last_error.argtypes = []
+    cdll.alf_last_error.restype = c_char_p
 
     cdll.alf_get_hardware_profile.argtypes = [POINTER(AlfHardwareProfile)]
     cdll.alf_get_hardware_profile.restype = c_int

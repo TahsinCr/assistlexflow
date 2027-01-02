@@ -1249,13 +1249,18 @@ std::string apply_patches(std::string_view src, std::vector<Patch> & patches) {
         if (a.start != b.start) return a.start < b.start;
         return a.end < b.end;
     });
-    std::size_t total_delta = 0;
+    // Skip the same overlapping edits as the write pass.
+    std::size_t cursor = 0;
+    std::size_t final_size = src.size();
     for (const auto & p : patches) {
-        total_delta += p.replacement.size();
+        if (p.start < cursor) continue;
+        final_size -= p.end - p.start;
+        final_size += p.replacement.size();
+        cursor = p.end;
     }
     std::string out;
-    out.reserve(src.size() + total_delta);
-    std::size_t cursor = 0;
+    out.reserve(final_size);
+    cursor = 0;
     for (const auto & p : patches) {
         if (p.start < cursor) {
             continue;

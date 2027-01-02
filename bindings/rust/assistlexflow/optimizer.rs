@@ -49,6 +49,7 @@ impl OptimizationConfig {
             .collect::<Result<_>>()?;
         let ptrs: Vec<*const std::os::raw::c_char> = c_tools.iter().map(|s| s.as_ptr()).collect();
 
+        crate::error::check_abi()?;
         let mut raw = unsafe { sys::alf_optimization_config_default() };
         if !ptrs.is_empty() {
             raw.compact_tools = ptrs.as_ptr();
@@ -138,6 +139,9 @@ impl RequestOptimizer {
                 &mut stats,
             )
         })?;
+        if out_ptr.is_null() {
+            return Err(Error::Runtime("null optimizer buffer".into()));
+        }
         let slice = unsafe { std::slice::from_raw_parts(out_ptr as *const u8, out_len) };
         let body = String::from_utf8_lossy(slice).into_owned();
         unsafe { sys::alf_string_free(out_ptr) };

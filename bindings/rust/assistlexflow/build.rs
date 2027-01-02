@@ -12,7 +12,7 @@ fn static_lib_name(target_os: &str) -> &'static str {
 
 fn shared_lib_names(target_os: &str) -> &'static [&'static str] {
     match target_os {
-        "windows" => &["assistlexflow.dll", "assistlexflow.lib"],
+        "windows" => &["assistlexflow-2.dll", "assistlexflow-2.lib", "libassistlexflow-2.dll.a"],
         "macos" | "ios" => &["libassistlexflow.dylib"],
         _ => &["libassistlexflow.so"],
     }
@@ -38,6 +38,8 @@ fn find_prebuilt_lib(
 fn link_static_deps(target_os: &str, build_dir: &Path) {
     let httplib_candidates = [
         build_dir.join("libalf_cpp_httplib.a"),
+        build_dir.join("../libalf_cpp_httplib.a"),
+        build_dir.join("../../Release/alf_cpp_httplib.lib"),
         build_dir.join("Release/alf_cpp_httplib.lib"),
         build_dir.join("alf_cpp_httplib.lib"),
     ];
@@ -142,6 +144,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
+    let shared_name = if target_os == "windows" { "assistlexflow-2" } else { "assistlexflow" };
     if let Ok(explicit) = env::var("ASSISTLEXFLOW_LIB_DIR") {
         let p = PathBuf::from(explicit);
         let (_, is_shared) = find_prebuilt_lib(&p, &target_os).unwrap_or((p.clone(), true));
@@ -150,7 +153,7 @@ fn main() {
         if is_shared {
             #[cfg(unix)]
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}", canon.display());
-            println!("cargo:rustc-link-lib=assistlexflow");
+            println!("cargo:rustc-link-lib={shared_name}");
         } else {
             println!("cargo:rustc-link-lib=static=assistlexflow");
             link_static_deps(&target_os, &canon);
@@ -179,7 +182,7 @@ fn main() {
                 if is_shared {
                     #[cfg(unix)]
                     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", canon.display());
-                    println!("cargo:rustc-link-lib=assistlexflow");
+                    println!("cargo:rustc-link-lib={shared_name}");
                 } else {
                     println!("cargo:rustc-link-lib=static=assistlexflow");
                     link_static_deps(&target_os, &canon);

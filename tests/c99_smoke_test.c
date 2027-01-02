@@ -20,8 +20,11 @@ int main(void) {
 
     CHECK(ver != NULL && strcmp(ver, ALF_VERSION_STRING) == 0);
     CHECK(abi == ALF_ABI_VERSION);
+    CHECK(abi == 0x020000u);
 
     memset(&hw, 0, sizeof(hw));
+    CHECK(alf_get_hardware_profile(&hw) == ALF_ERR_INVALID_ARG);
+    CHECK(alf_last_error_code() == ALF_ERR_INVALID_ARG);
     hw.struct_size = (uint32_t)sizeof(hw);
     CHECK(alf_get_hardware_profile(&hw) == ALF_OK);
     CHECK(hw.cpu_cores >= 1);

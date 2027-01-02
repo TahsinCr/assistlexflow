@@ -54,7 +54,7 @@ python3 tools/package_release.py --build-dir build/package-vulkan --cuda-build-d
 python3 tools/ci_sdk.py dist
 ```
 
-The source and npm release version use SemVer (`1.1.1`), Python distributions use PEP 440 (`1.1.1`), and CMake/native ABI use `1.1.1` (`0x010101`).
+The source and npm release version use SemVer (`1.1.1`), Python distributions use PEP 440 (`1.1.1`), and CMake uses `1.1.1`. Native ABI 2.0.0 (`0x020000`) is independent. Shared library identities are `libassistlexflow.so.2`, `libassistlexflow.2.dylib` and `assistlexflow-2.dll`.
 
 ### PyPI and npm Release Bootstrap
 
@@ -68,7 +68,7 @@ git push origin refs/tags/v1.1.1
 ## Installed Artifacts (`cmake --install`)
 
 Installing from the `package-vulkan` or `sdk` preset places:
-- `lib/libassistlexflow.so*` (or `.dylib` / `bin/assistlexflow.dll`)
+- `lib/libassistlexflow.so*` (or `.dylib` / `bin/assistlexflow-2.dll`)
 - `lib/cmake/AssistLexFlow/AssistLexFlowConfig.cmake` (`alf::assistlexflow`)
 - `lib/assistlexflow/assistlexflow_node.node`
 - `bin/assistlexflow`, `bin/llama-server`, and dynamic backend modules (`libggml-cpu.so`, `libggml-vulkan.so`, etc.)

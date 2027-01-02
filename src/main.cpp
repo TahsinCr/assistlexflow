@@ -23,12 +23,10 @@
 
 namespace {
 
-std::atomic<assistlexflow::RelayServer *> g_active_relay{nullptr};
+std::atomic_flag relay_interrupted{};
 
 void handle_signal(int) {
-    if (auto * srv = g_active_relay.load(std::memory_order_acquire)) {
-        srv->stop();
-    }
+    relay_interrupted.test_and_set(std::memory_order_relaxed);
 }
 
 std::uint32_t parse_u32(const std::string & s, const char * flag, std::uint32_t min_val = 1) {
@@ -220,12 +218,14 @@ int cmd_relay(int argc, char ** argv) {
 
     assistlexflow::RelayServer server(std::move(cfg));
     server.start();
-    g_active_relay.store(&server, std::memory_order_release);
+    relay_interrupted.clear();
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
     std::cout << "AssistLexFlow relay at " << server.base_url() << std::endl;
-    server.serve_forever();
-    g_active_relay.store(nullptr, std::memory_order_release);
+    while (server.is_running() && !relay_interrupted.test(std::memory_order_relaxed)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    server.stop();
     return 0;
 }
 

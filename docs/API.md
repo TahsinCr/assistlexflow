@@ -1,16 +1,26 @@
 # AssistLexFlow API Reference
 
-AssistLexFlow exposes four aligned interfaces sharing the same naming, hardware detection, and catalog conventions as [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow):
+AssistLexFlow exposes five interfaces sharing the same naming, hardware detection, and catalog conventions as [AssistVoxFlow](https://github.com/TahsinCr/assistvoxflow):
 1. **C99 Public ABI** ([include/assistlexflow/assistlexflow.h](../include/assistlexflow/assistlexflow.h)) — symbol prefix `alf_*`
 2. **C++20 Core** ([include/assistlexflow/assistlexflow.hpp](../include/assistlexflow/assistlexflow.hpp)) — namespace `assistlexflow`
 3. **Python 3.10+ SDK** (`assistlexflow`, `pip install assistlexflow` / `pip install "assistlexflow[cuda]"`)
 4. **Node.js 18+ ESM / TypeScript SDK** (`assistlexflow`, `.mjs` + `.d.mts`, subpath exports `./runtime`, `./models`, `./optimizer`, `./relay`, `./server`)
+5. **Rust SDK** (`assistlexflow`, including the unsafe `sys` module)
+
+### Native ABI and ownership
+
+Product 1.1.1 uses native ABI 2.0.0 (`0x020000`). Rebuild native clients and addons together. Check `alf_abi_version() == ALF_ABI_VERSION` before calling even a by-value default constructor. Python, Node and safe Rust check before using native layouts. Raw Rust callers have the same obligations as C callers. C++ consumers must rebuild with matching headers and compiler settings.
+
+- Start each config with its `*_default()` function. All three configs require exact sizes, including the optimization config embedded in the relay. Changing a by-value layout or array stride requires another ABI generation. Both stats records are fixed.
+- Initialize `struct_size` in hardware profile and resource usage outputs to `sizeof(record)`. A short buffer, including size zero, fails before the payload is written. A larger buffer receives the known prefix and its size.
+- Config strings and the tool pointer array are copied during creation. Keep input buffers valid for each call. Free JSON results with `alf_string_free`. Copy thread-local error text before the next failure on that thread. It holds up to 2047 bytes. Read the error code only after failure.
+- Stop active work before freeing handles. Serialize lifecycle operations. Relay attachment uses a weak reference and passing NULL detaches. A live cancellation token can be signalled from another thread. Keep the token and callback data alive until the synchronous operation returns. C progress callbacks may run serially on worker threads and return nonzero to cancel. Rust invokes the closure on its caller thread.
 
 ## 1. Runtime, Capabilities & Hardware Discovery
 
 | Layer | Function / Method | Notes |
 | --- | --- | --- |
-| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.1.1` / `0x010101` ABI |
+| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.1.1` / `0x020000` ABI |
 | C++20 | `assistlexflow::version()`, `assistlexflow::abi_version()`, `probe_hardware()` | `HardwareProfile` struct |
 | Python | `version()`, `abi_version()`, `capabilities()`, `hardware_profile()` | Returns `Capabilities` & `HardwareProfile` |
 | Node.js | `version()`, `abiVersion()`, `capabilities()`, `hardwareProfile()` | CamelCase fields (`bestBackend`, `vramFreeMb`, `cudaPluginAvailable`, etc.) |

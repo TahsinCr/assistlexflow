@@ -90,6 +90,7 @@ pub fn abi_version() -> u32 {
 }
 
 pub fn hardware_profile() -> Result<HardwareProfile> {
+    crate::error::check_abi()?;
     let mut raw = sys::alf_hardware_profile_t {
         struct_size: std::mem::size_of::<sys::alf_hardware_profile_t>() as u32,
         best_device: sys::ALF_DEVICE_CPU,

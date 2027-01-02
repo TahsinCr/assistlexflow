@@ -502,3 +502,14 @@ ALF_TEST(optimizer_prunes_old_tool_outputs_retaining_salient_middle_facts) {
     ALF_CHECK(facts_joined.find("status=503") != std::string::npos);
     ALF_CHECK(facts_joined.find("TX_9821_FAIL") != std::string::npos);
 }
+
+ALF_TEST(optimizer_does_not_retain_removed_whitespace) {
+    OptimizationConfig cfg;
+    cfg.normalize_text_whitespace = true;
+    const RequestOptimizer optimizer(cfg);
+    const std::string request = R"({"messages":[{"role":"system","content":"hello)" +
+        std::string(262144, ' ') + R"("}]})";
+    const auto result = optimizer.optimize(request);
+    ALF_CHECK_EQ(result.body, R"({"messages":[{"role":"system","content":"hello"}]})");
+    ALF_CHECK(result.body.capacity() < 1024);
+}

@@ -38,7 +38,7 @@ export class LocalServer extends NativeHandle {
       noKvOffload: Boolean(config.noKvOffload),
       oomScoreAdj: config.oomScoreAdj === null ? -1001 : (config.oomScoreAdj ?? 900),
     };
-    super(native.serverCreate(encoded), (h) => native.serverStop(h, 3000));
+    super(native.serverCreate(encoded), native.close);
   }
 
   start(logFile = null) {

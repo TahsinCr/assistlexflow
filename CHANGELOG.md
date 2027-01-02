@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- Separated native ABI 2.0.0 from product 1.1.1. Rebuild native consumers for the new loader identity. Python, Rust and Node reject incompatible layouts before use.
+- Require complete default configs and caller-provided hardware and resource output sizes. Keep fixed statistics layouts and all C entry points.
+- Size optimized JSON output for the retained data and create relay workers when starting the relay.
+
+### Fixed
+
+- Guarded native error paths, cancellation, callback lifetime, relay restarts and concurrent handle access. Added offline cache and cross-language layout checks.
+
 ## [1.1.1] - 2027-01-01
 
 ### Added

@@ -68,18 +68,22 @@ def wheel_platform_tag() -> str:
     return sysconfig.get_platform().replace("-", "_").replace(".", "_")
 
 
+def native_abi() -> tuple[int, ...]:
+    header = "include/assistlexflow/assistlexflow.h"
+    return tuple(
+        int(read_match(header, rf"^#define ALF_ABI_VERSION_{part} (\d+)$"))
+        for part in ("MAJOR", "MINOR", "PATCH")
+    )
+
+
 def version(*, published: bool = False) -> str:
     header = "include/assistlexflow/assistlexflow.h"
     release = read_match(header, r'^#define ALF_VERSION_STRING "([^"]+)"$')
     numeric = release.split("-", 1)[0]
     pep440 = python_version(release)
-    abi = ".".join(
-        read_match(header, rf"^#define ALF_ABI_VERSION_{part} (\d+)$")
-        for part in ("MAJOR", "MINOR", "PATCH")
-    )
     pkg_json = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     versions = {
-        "ABI": (abi, numeric),
+        "ABI": (native_abi(), (2, 0, 0)),
         "CMake": (read_match("CMakeLists.txt", r"^project\(AssistLexFlow VERSION ([\d.]+) "), numeric),
         "Python metadata": (read_match("pyproject.toml", r'^version = "([^"]+)"$'), pep440),
         "CUDA metadata": (read_match("packaging/python-cuda/pyproject.toml", r'^version = "([^"]+)"$'), pep440),
@@ -235,7 +239,7 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
 
     for item in sorted(candidates, key=_sort_key):
         resolved = item.resolve()
-        # Keep both SONAME/major.minor dylib and unversioned libassistlexflow.* while skipping redundant 3-part copies.
+        # Keep both SONAME/major dylib and unversioned libassistlexflow.* while skipping redundant 3-part copies.
         if resolved in seen_targets and not item.name.startswith("libassistlexflow."):
             continue
         if re.search(r"(\.so\.\d+\.\d+\.\d+|[^.\d]\.\d+\.\d+\.\d+\.dylib)$", item.name) and resolved in seen_targets:
@@ -356,7 +360,7 @@ def package(
             raise RuntimeError(f"No ggml-cuda backend found in {cuda_root} for CUDA packaging")
         with tempfile.TemporaryDirectory(prefix="assistlexflow-cuda-pkg-") as temp:
             cuda_build_cmd = [sys.executable, "-I", "-m", "build", "--wheel", "--outdir", str(temp)]
-            if importlib.util.find_spec("wheel") is None:
+            if os.environ.get("PIP_NO_INDEX") == "1" or importlib.util.find_spec("wheel") is None:
                 cuda_build_cmd.insert(5, "--no-isolation")
             run(*cuda_build_cmd, cwd=ROOT / "packaging" / "python-cuda")
             cuda_pure = next(Path(temp).glob("assistlexflow_cuda-*.whl"))
@@ -384,7 +388,7 @@ def package(
     catalog = (ROOT / "manifests/models.catalog.json").read_bytes()
 
     build_cmd = [sys.executable, "-I", "-m", "build", "--outdir", str(output)]
-    if importlib.util.find_spec("wheel") is None:
+    if os.environ.get("PIP_NO_INDEX") == "1" or importlib.util.find_spec("wheel") is None:
         build_cmd.insert(4, "--no-isolation")
     run(*build_cmd)
     pep440 = python_version(release)
@@ -468,7 +472,7 @@ def package(
             )
             if cuda_libs:
                 cuda_build_cmd = [sys.executable, "-I", "-m", "build", "--wheel", "--outdir", str(temp)]
-                if importlib.util.find_spec("wheel") is None:
+                if os.environ.get("PIP_NO_INDEX") == "1" or importlib.util.find_spec("wheel") is None:
                     cuda_build_cmd.insert(5, "--no-isolation")
                 run(*cuda_build_cmd, cwd=ROOT / "packaging" / "python-cuda")
                 cuda_pure = next(Path(temp).glob("assistlexflow_cuda-*.whl"))

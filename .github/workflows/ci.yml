@@ -92,6 +92,7 @@ jobs:
           if [ "$RUNNER_OS" != Windows ]; then
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
+          if [ "$RUNNER_OS" = Linux ]; then python tools/check_abi.py; fi
           python tools/ci_native.py ${{ matrix.args }} --archive-dir native-dist
       - uses: actions/upload-artifact@v7
         with:

@@ -8,6 +8,7 @@ import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 _PKG_SRC = ROOT / "bindings" / "python" / "src"
@@ -50,10 +51,28 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
 
 
 class PythonSdkTest(unittest.TestCase):
+    def test_incompatible_library_rejected_before_record_access(self) -> None:
+        from assistlexflow import _native
+
+        old = Mock(spec=["alf_abi_version"])
+        old.alf_abi_version.return_value = 0x010101
+        with patch.object(_native, "_LIB", None), patch.object(_native, "_find_library", return_value="old"), \
+                patch.object(_native.ctypes, "CDLL", return_value=old):
+            with self.assertRaisesRegex(RuntimeError, "ABI mismatch"):
+                _native.lib()
+            self.assertIsNone(_native._LIB)
+
+    def test_closed_optimizer(self) -> None:
+        opt = alf.RequestOptimizer()
+        opt.close()
+        opt.close()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            opt.optimize("{}")
+
     def test_runtime_and_hardware_profile(self) -> None:
         self.assertEqual(alf.__version__, "1.1.1")
         self.assertEqual(alf.version(), "1.1.1")
-        self.assertEqual(alf.abi_version(), 0x010101)
+        self.assertEqual(alf.abi_version(), 0x020000)
         hw = alf.hardware_profile()
         self.assertGreaterEqual(hw.cpu_cores, 1)
         self.assertGreater(hw.ram_total_mb, 0)
@@ -61,8 +80,8 @@ class PythonSdkTest(unittest.TestCase):
 
         caps = alf.capabilities()
         self.assertEqual(caps.version, "1.1.1")
-        self.assertEqual(caps.abi_version, "1.1.1")
-        self.assertEqual(caps.abi_version_code, 0x010101)
+        self.assertEqual(caps.abi_version, "2.0.0")
+        self.assertEqual(caps.abi_version_code, 0x020000)
 
     def test_model_registry_and_recommendation(self) -> None:
         self.assertGreaterEqual(len(alf.DEFAULT_CATALOG), 100)

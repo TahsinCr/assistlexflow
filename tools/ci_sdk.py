@@ -11,7 +11,7 @@ import tempfile
 import venv
 from pathlib import Path
 
-from package_release import python_version, version
+from package_release import native_abi, python_version, version
 
 
 def run(*args: str, env: dict[str, str] | None = None, cwd: Path) -> None:
@@ -58,7 +58,7 @@ def main() -> None:
             install_wheels.append(str(cuda_wheels[0]))
         run(vpy, "-m", "pip", "install", "--no-deps", "--no-index", "--force-reinstall", *install_wheels, env=clean_env, cwd=work)
 
-        maj, min_, pat = (int(p) for p in release.split("-", 1)[0].split("."))
+        maj, min_, pat = native_abi()
         abi_code = (maj << 16) | (min_ << 8) | pat
         run(
             vpy,
@@ -96,6 +96,7 @@ with alf.RequestOptimizer(alf.OptimizationConfig()) as opt:
 
         node_dir = work / "node_consumer"
         node_dir.mkdir()
+        (node_dir / "package.json").write_text('{"private":true}', encoding="utf-8")
         npm = "npm.cmd" if sys.platform == "win32" else "npm"
         tgzs = [str(main_tgz), str(plat_tgzs[0])]
         if cuda_tgzs:

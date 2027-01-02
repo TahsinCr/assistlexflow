@@ -24,7 +24,7 @@ export function encodeOptConfig(cfg = {}) {
 
 export class RequestOptimizer extends NativeHandle {
   constructor(config = {}) {
-    super(native.optimizerCreate(encodeOptConfig(config)));
+    super(native.optimizerCreate(encodeOptConfig(config)), native.close);
   }
 
   optimize(payload, options = {}) {

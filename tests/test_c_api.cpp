@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <string>
+#include <thread>
 
 ALF_TEST(c_api_optimizer_roundtrip) {
     alf_optimization_config_t cfg = alf_optimization_config_default();
@@ -104,4 +105,57 @@ ALF_TEST(c_api_abi_hardware_and_server_config_defaults) {
     ALF_CHECK_EQ(alf_server_base_url(srv, ok_buf, sizeof(ok_buf)), ALF_OK);
     ALF_CHECK_EQ(std::string(ok_buf), "http://127.0.0.1:8089/v1");
     alf_server_free(srv);
+}
+
+ALF_TEST(c_api_sizes_outputs_and_attachment_lifetime) {
+    auto cfg = alf_server_config_default();
+    cfg.model = "offline.gguf";
+    alf_server_t * server = nullptr;
+    --cfg.struct_size;
+    ALF_CHECK_EQ(alf_server_create(&cfg, &server), ALF_ERR_INVALID_ARG);
+    ALF_CHECK(!server);
+    ++cfg.struct_size;
+    ALF_CHECK_EQ(alf_server_create(&cfg, &server), ALF_OK);
+    alf_resource_usage_t usage{};
+    usage.struct_size = sizeof(usage) - 1;
+    usage.rss_mb = 42;
+    ALF_CHECK_EQ(alf_server_get_resource_usage(server, &usage), ALF_ERR_INVALID_ARG);
+    ALF_CHECK_EQ(usage.rss_mb, 42u);
+    usage.struct_size = sizeof(usage);
+    ALF_CHECK_EQ(alf_server_get_resource_usage(server, &usage), ALF_OK);
+    cfg.struct_size = 0;
+    ALF_CHECK_EQ(alf_server_switch_model(server, &cfg, 0), ALF_ERR_INVALID_ARG);
+
+    auto rc = alf_relay_config_default();
+    rc.upstream = "http://127.0.0.1:8080";
+    alf_relay_t * relay = nullptr;
+    rc.optimization.compact_tools_count = 1;
+    ALF_CHECK_EQ(alf_relay_create(&rc, &relay), ALF_ERR_INVALID_ARG);
+    rc.optimization.compact_tools_count = 0;
+    ALF_CHECK_EQ(alf_relay_create(&rc, &relay), ALF_OK);
+    alf_relay_attach_server(relay, server);
+    alf_server_free(server);
+    alf_relay_attach_server(relay, nullptr);
+    alf_relay_free(relay);
+}
+
+ALF_TEST(c_api_failure_outputs_and_thread_local_errors) {
+    char sentinel = 'x';
+    char * json = &sentinel;
+    size_t len = 1;
+    ALF_CHECK_EQ(alf_optimizer_optimize_request(nullptr, "", 0, -1, &json, &len, nullptr),
+                 ALF_ERR_INVALID_ARG);
+    ALF_CHECK(!json && len == 0);
+    ALF_CHECK_EQ(alf_last_error_code(), ALF_ERR_INVALID_ARG);
+    auto * token = alf_cancel_token_create();
+    ALF_CHECK(token);
+    alf_status_t other = ALF_OK;
+    std::thread worker([&] {
+        other = alf_last_error_code();
+        alf_cancel_token_cancel(token);
+    });
+    worker.join();
+    ALF_CHECK_EQ(other, ALF_OK);
+    ALF_CHECK(alf_cancel_token_is_cancelled(token));
+    alf_cancel_token_free(token);
 }

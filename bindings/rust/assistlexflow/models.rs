@@ -47,6 +47,7 @@ pub struct ModelSpec {
 pub fn catalog_json() -> Result<String> {
     let mut ptr = std::ptr::null_mut();
     let mut len: usize = 0;
+    crate::error::check_abi()?;
     check_status(unsafe { sys::alf_catalog_get_json(&mut ptr, &mut len) })?;
     if ptr.is_null() {
         return Err(Error::Runtime("null catalog buffer".into()));
@@ -59,6 +60,7 @@ pub fn catalog_json() -> Result<String> {
 
 pub fn default_cache_root() -> Result<PathBuf> {
     let mut buf = vec![0u8; 1024];
+    crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_model_default_cache_root(buf.as_mut_ptr() as *mut _, buf.len())
     })?;
@@ -70,6 +72,7 @@ pub fn default_cache_root() -> Result<PathBuf> {
 
 pub fn default_cache_dir() -> Result<PathBuf> {
     let mut buf = vec![0u8; 1024];
+    crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_model_default_cache_dir(buf.as_mut_ptr() as *mut _, buf.len())
     })?;
@@ -85,6 +88,7 @@ pub fn default_runtime_dir(version: Option<&str>) -> Result<PathBuf> {
         None => None,
     };
     let mut buf = vec![0u8; 1024];
+    crate::error::check_abi()?;
     check_status(unsafe {
         sys::alf_runtime_default_dir(
             c_ver.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
@@ -98,27 +102,51 @@ pub fn default_runtime_dir(version: Option<&str>) -> Result<PathBuf> {
     Ok(PathBuf::from(s))
 }
 
+// Native workers may report progress from any thread. Keep even non-Send
+// closures on their caller thread and synchronously return their decision.
+fn with_progress<F, T>(callback: Option<F>, run: T) -> Result<()>
+where
+    F: FnMut(u64, u64) -> bool,
+    T: FnOnce(sys::alf_download_progress_cb_t, *mut c_void) -> Result<()> + Send,
+{
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    type Reports = SyncSender<(u64, u64, SyncSender<bool>)>;
+
+    extern "C" fn report(done: u64, total: u64, data: *mut c_void) -> c_int {
+        std::panic::catch_unwind(|| {
+            // The sender lives until the synchronous native call returns.
+            let tx = unsafe { &*data.cast::<Reports>() };
+            let (reply, answer) = sync_channel(0);
+            if tx.send((done, total, reply)).is_ok() && answer.recv() == Ok(true) {
+                return 0;
+            }
+            1
+        }).unwrap_or(1)
+    }
+
+    crate::error::check_abi()?;
+    let Some(mut callback) = callback else {
+        return run(None, std::ptr::null_mut());
+    };
+    std::thread::scope(|scope| {
+        let (tx, rx): (Reports, _) = sync_channel(0);
+        let worker = scope.spawn(move || run(Some(report), std::ptr::addr_of!(tx).cast_mut().cast()));
+        for (done, total, reply) in rx {
+            let _ = reply.send(callback(done, total));
+        }
+        worker.join().expect("native download worker failed")
+    })
+}
+
 pub fn ensure_llama_server<F>(
     version: Option<&str>,
     cache_dir: Option<&Path>,
     cancel: Option<&CancelToken>,
-    mut on_progress: Option<F>,
+    on_progress: Option<F>,
 ) -> Result<PathBuf>
 where
     F: FnMut(u64, u64) -> bool,
 {
-    extern "C" fn trampoline<F: FnMut(u64, u64) -> bool>(
-        downloaded: u64,
-        total: u64,
-        user_data: *mut c_void,
-    ) -> c_int {
-        if user_data.is_null() {
-            return 0;
-        }
-        let cb = unsafe { &mut *(user_data as *mut F) };
-        if cb(downloaded, total) { 0 } else { 1 }
-    }
-
     let c_ver = match version {
         Some(v) => Some(CString::new(v).map_err(|_| Error::InvalidArg("NUL in version".into()))?),
         None => None,
@@ -130,14 +158,9 @@ where
         ),
         None => None,
     };
-    let (cb_fn, cb_data): (sys::alf_download_progress_cb_t, *mut c_void) =
-        match on_progress.as_mut() {
-            Some(f) => (Some(trampoline::<F>), f as *mut F as *mut c_void),
-            None => (None, std::ptr::null_mut()),
-        };
     let mut buf = vec![0u8; 2048];
-    check_status(unsafe {
-        sys::alf_runtime_ensure_server(
+    with_progress(on_progress, |cb_fn, cb_data| unsafe {
+        check_status(sys::alf_runtime_ensure_server(
             c_ver.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             c_dir.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             cancel.map_or(std::ptr::null_mut(), CancelToken::as_raw),
@@ -145,7 +168,7 @@ where
             cb_data,
             buf.as_mut_ptr() as *mut _,
             buf.len(),
-        )
+        ))
     })?;
     let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
         .to_string_lossy()
@@ -158,6 +181,7 @@ pub fn verify_sha256(file_path: impl AsRef<Path>, expected_hex: &str) -> Result<
         .map_err(|_| Error::InvalidArg("file path contains NUL".into()))?;
     let c_hex = CString::new(expected_hex)
         .map_err(|_| Error::InvalidArg("sha256 contains NUL".into()))?;
+    crate::error::check_abi()?;
     check_status(unsafe { sys::alf_model_verify_sha256(c_path.as_ptr(), c_hex.as_ptr()) })
 }
 
@@ -212,6 +236,7 @@ impl ModelManager {
             None => None,
         };
         let mut buf = vec![0u8; 2048];
+        crate::error::check_abi()?;
         check_status(unsafe {
             sys::alf_model_resolve_cached(
                 c_kind.as_ptr(),
@@ -237,23 +262,11 @@ impl ModelManager {
         name_or_family: &str,
         quant: &str,
         cancel: Option<&CancelToken>,
-        mut on_progress: Option<F>,
+        on_progress: Option<F>,
     ) -> Result<PathBuf>
     where
         F: FnMut(u64, u64) -> bool,
     {
-        extern "C" fn trampoline<F: FnMut(u64, u64) -> bool>(
-            downloaded: u64,
-            total: u64,
-            user_data: *mut c_void,
-        ) -> c_int {
-            if user_data.is_null() {
-                return 0;
-            }
-            let cb = unsafe { &mut *(user_data as *mut F) };
-            if cb(downloaded, total) { 0 } else { 1 }
-        }
-
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name =
             CString::new(name_or_family).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
@@ -265,14 +278,9 @@ impl ModelManager {
             ),
             None => None,
         };
-        let (cb_fn, cb_data): (sys::alf_download_progress_cb_t, *mut c_void) =
-            match on_progress.as_mut() {
-                Some(f) => (Some(trampoline::<F>), f as *mut F as *mut c_void),
-                None => (None, std::ptr::null_mut()),
-            };
         let mut buf = vec![0u8; 2048];
-        check_status(unsafe {
-            sys::alf_model_download(
+        with_progress(on_progress, |cb_fn, cb_data| unsafe {
+            check_status(sys::alf_model_download(
                 c_kind.as_ptr(),
                 c_name.as_ptr(),
                 c_quant.as_ptr(),
@@ -282,7 +290,7 @@ impl ModelManager {
                 cb_data,
                 buf.as_mut_ptr() as *mut _,
                 buf.len(),
-            )
+            ))
         })?;
         let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
             .to_string_lossy()
@@ -302,6 +310,7 @@ impl ModelManager {
             ),
             None => None,
         };
+        crate::error::check_abi()?;
         check_status(unsafe {
             sys::alf_model_delete(
                 c_kind.as_ptr(),
@@ -413,4 +422,22 @@ pub fn parse_catalog() -> Result<Vec<ModelSpec>> {
         });
     }
     Ok(out)
+}
+
+#[test]
+fn progress_stays_on_caller_and_can_cancel() {
+    let caller = std::thread::current().id();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    with_progress(
+        Some(|done, total| {
+            assert_eq!(caller, std::thread::current().id());
+            seen.set(done + total);
+            false
+        }),
+        |cb, data| {
+            assert_eq!(cb.unwrap()(3, 5, data), 1);
+            Ok(())
+        },
+    ).unwrap();
+    assert_eq!(seen.get(), 8);
 }

@@ -36,6 +36,18 @@ pub enum Error {
     Runtime(String),
 }
 
+pub(crate) fn check_abi() -> Result<()> {
+    static ABI: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let actual = *ABI.get_or_init(|| unsafe { sys::alf_abi_version() });
+    if actual != sys::ALF_ABI_VERSION {
+        return Err(Error::Runtime(format!(
+            "AssistLexFlow ABI mismatch: got {actual:#08x}, expected {:#08x}",
+            sys::ALF_ABI_VERSION
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn last_error_string() -> String {
     unsafe {
         let p = sys::alf_last_error();

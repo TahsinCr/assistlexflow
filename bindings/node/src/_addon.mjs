@@ -76,7 +76,7 @@ function loadNativeAddon() {
   for (const p of candidates) {
     if (!existsSync(p)) continue;
     const addon = require(path.resolve(p));
-    const expected = version.split('-', 1)[0].split('.').reduce((abi, part) => (abi << 8) | Number(part), 0);
+    const expected = 0x020000;
     if (typeof addon.abiVersion !== 'function' || addon.abiVersion() !== expected) {
       throw new Error(`Native AssistLexFlow addon ABI does not match Node.js SDK ${version}`);
     }

@@ -127,6 +127,7 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
         res.set_content(payload, "application/octet-stream");
     });
     const int port = svr.bind_to_any_port("127.0.0.1");
+    ALF_CHECK(port > 0);
     std::thread th([&svr]() { svr.listen_after_bind(); });
 
     auto custom_cat = tmp / "catalog.json";
@@ -166,7 +167,8 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(alf_model_resolve_cached("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str(),
           0, out_path, sizeof(out_path)) == ALF_OK, "resolve_cached (sidecar) failed");
     // Ensure .verified sidecar was written and verify=1 catches tampering.
-    check(std::filesystem::is_regular_file(std::string(out_path) + ".verified"),
+    const std::string sidecar = std::string(out_path) + ".verified";
+    check(std::filesystem::is_regular_file(sidecar),
           ".verified sidecar missing after download");
     {
         std::ofstream tamper(out_path, std::ios::binary | std::ios::trunc);
@@ -175,7 +177,7 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
     check(alf_model_resolve_cached("llm", "mock-llm", "q4_k_m", cache_dir.string().c_str(),
           1, out_path, sizeof(out_path)) == ALF_ERR_CHECKSUM,
           "verify=1 should detect tampered cached model");
-    check(!std::filesystem::is_regular_file(std::string(out_path) + ".verified"),
+    check(!std::filesystem::is_regular_file(sidecar),
           "stale .verified sidecar should be removed on checksum mismatch");
 
     // 4b. Collision-free bucket paths for models sharing identical filename.
@@ -349,6 +351,7 @@ ALF_TEST(http_downloader_parallel_resume_fallback_and_scaling) {
     });
 
     const int port = svr.bind_to_any_port("127.0.0.1");
+    ALF_CHECK(port > 0);
     std::thread th([&svr]() { svr.listen_after_bind(); });
     const std::string base = "http://127.0.0.1:" + std::to_string(port);
 
@@ -438,4 +441,35 @@ ALF_TEST(http_downloader_parallel_resume_fallback_and_scaling) {
 
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);
+}
+
+ALF_TEST(model_manager_offline_cache_and_checksum) {
+    const auto root = make_temp_dir("offline");
+    const auto model = root / "llm" / "fixture" / "fixture.gguf";
+    std::filesystem::create_directories(model.parent_path());
+    std::ofstream(model) << "cached fixture";
+    const auto catalog = root / "catalog.json";
+    const auto sha = assistlexflow::compute_file_sha256(model);
+    std::ofstream(catalog) << nlohmann::json{
+        {"schema_version", 2},
+        {"models", {{{"name", "fixture"}, {"family", "fixture"}, {"kind", "llm"},
+                     {"quant", "q4"}, {"filename", "fixture.gguf"}, {"sha256", sha}}}}
+    };
+    const auto * old = std::getenv("ASSISTLEXFLOW_CATALOG_PATH");
+    const std::string saved = old ? old : "";
+    set_env_var("ASSISTLEXFLOW_CATALOG_PATH", catalog.string().c_str());
+    char path[2048]{};
+    const auto resolve = [&](int verify) {
+        return alf_model_resolve_cached("llm", "fixture", "q4", root.string().c_str(), verify, path, sizeof(path));
+    };
+    const auto first = resolve(1);
+    const auto cached = resolve(0);
+    std::ofstream(model) << "modified";
+    const auto corrupted = resolve(1);
+    set_env_var("ASSISTLEXFLOW_CATALOG_PATH", saved.empty() ? nullptr : saved.c_str());
+    std::filesystem::remove_all(root);
+    ALF_CHECK_EQ(first, ALF_OK);
+    ALF_CHECK_EQ(cached, ALF_OK);
+    ALF_CHECK_EQ(corrupted, ALF_ERR_CHECKSUM);
+    ALF_CHECK_EQ(path[0], '\0');
 }

@@ -314,11 +314,13 @@ public:
     [[nodiscard]] std::uint64_t total() const noexcept { return total_.load(std::memory_order_relaxed); }
 
     bool add_bytes(std::uint64_t delta, bool force = false) {
-        const std::uint64_t cur = downloaded_.fetch_add(delta, std::memory_order_relaxed) + delta;
+        downloaded_.fetch_add(delta, std::memory_order_relaxed);
         if (cancelled()) return false;
         if (!cb_) return true;
         const std::uint64_t tot = total_.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> lk(mu_);
+        if (cancelled()) return false;
+        const auto cur = downloaded_.load(std::memory_order_relaxed);
         const auto now = std::chrono::steady_clock::now();
         if (force || (tot > 0 && cur >= tot) ||
             (cur > last_reported_ && ((now - last_tp_) >= std::chrono::milliseconds(100) || cur >= last_reported_ + (512ULL << 10)))) {
@@ -434,7 +436,11 @@ HttpDownloadResult finalize_parallel_session(
         return res;
     }
     remove_download_metadata(part_path);
-    tracker.emit_now();
+    if (!tracker.emit_now()) {
+        res.status = HttpDownloadStatus::Cancelled;
+        res.message = "download cancelled";
+        return res;
+    }
     res.status = HttpDownloadStatus::Ok;
     return res;
 }
@@ -645,7 +651,10 @@ HttpDownloadResult download_single_stream_win(
         const DWORD st = query_win_status(req);
         if (st == 416 && offset > 0) {
             remove_download_metadata(part_path);
-            tracker.emit_now();
+            if (!tracker.emit_now()) {
+                res.status = HttpDownloadStatus::Cancelled;
+                res.message = "download cancelled";
+            }
             res.bytes_downloaded = offset;
             res.total_bytes = known_total > 0 ? known_total : offset;
             return res;
@@ -698,7 +707,10 @@ HttpDownloadResult download_single_stream_win(
         }
         if (!net_err) {
             remove_download_metadata(part_path);
-            tracker.emit_now();
+            if (!tracker.emit_now()) {
+                res.status = HttpDownloadStatus::Cancelled;
+                res.message = "download cancelled";
+            }
             res.bytes_downloaded = written; res.total_bytes = total > 0 ? total : written; return res;
         }
         offset = written;
@@ -725,7 +737,10 @@ HttpDownloadResult download_parallel_win(
     HttpDownloadResult early;
     const PrepState prep = prepare_parallel_session(probe, part_path, plan, meta, initial_done, resumed, early);
     if (prep != PrepState::Ready) {
-        if (prep == PrepState::AlreadyDone && on_progress) on_progress(probe.total_bytes, probe.total_bytes);
+        if (prep == PrepState::AlreadyDone && on_progress && !on_progress(probe.total_bytes, probe.total_bytes)) {
+            early.status = HttpDownloadStatus::Cancelled;
+            early.message = "download cancelled";
+        }
         return early;
     }
 
@@ -1258,11 +1273,19 @@ HttpDownloadResult download_single_stream_curl(
         }
         if (st.io_error) { res.status = HttpDownloadStatus::Io; res.message = "disk write failed"; return res; }
         if ((rc == DL_CURLE_RANGE_ERROR || http_code == 416) && offset > 0) {
-            remove_download_metadata(part_path); tracker.emit_now();
+            remove_download_metadata(part_path);
+            if (!tracker.emit_now()) {
+                res.status = HttpDownloadStatus::Cancelled;
+                res.message = "download cancelled";
+            }
             res.bytes_downloaded = offset; res.total_bytes = tot > 0 ? tot : offset; return res;
         }
         if (rc == 0) {
-            remove_download_metadata(part_path); tracker.emit_now();
+            remove_download_metadata(part_path);
+            if (!tracker.emit_now()) {
+                res.status = HttpDownloadStatus::Cancelled;
+                res.message = "download cancelled";
+            }
             res.bytes_downloaded = pos; res.total_bytes = tot > 0 ? tot : pos; return res;
         }
         if (tot > 0 && pos > 0 && pos < tot) save_segment_meta(part_path, {tot, known_etag, {{0, tot - 1, pos, 0, false}}});
@@ -1356,7 +1379,10 @@ HttpDownloadResult download_parallel_curl(
     HttpDownloadResult early;
     const PrepState prep = prepare_parallel_session(probe, part_path, plan, meta, initial_done, resumed, early);
     if (prep != PrepState::Ready) {
-        if (prep == PrepState::AlreadyDone && on_progress) on_progress(probe.total_bytes, probe.total_bytes);
+        if (prep == PrepState::AlreadyDone && on_progress && !on_progress(probe.total_bytes, probe.total_bytes)) {
+            early.status = HttpDownloadStatus::Cancelled;
+            early.message = "download cancelled";
+        }
         return early;
     }
 
