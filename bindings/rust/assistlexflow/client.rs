@@ -744,6 +744,27 @@ impl Client {
             .await
             .map_err(|e| Error::Runtime(format!("generate task join error: {e}")))?
     }
+
+    /// Streams SSE chunks over a bounded Tokio channel without blocking the async runtime.
+    /// Dropping the returned receiver automatically aborts the background stream.
+    #[cfg(feature = "async")]
+    pub fn generate_stream_async(
+        &self,
+        messages: Vec<ChatMessage>,
+        opts: GenerateOptions,
+    ) -> tokio::sync::mpsc::Receiver<Result<StreamChunk>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let cli = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let res = cli.generate_stream(&messages, &opts, |chunk| {
+                tx.blocking_send(Ok(chunk.clone())).is_ok()
+            });
+            if let Err(err) = res {
+                let _ = tx.blocking_send(Err(err));
+            }
+        });
+        rx
+    }
 }
 
 pub struct ChatSession<'a> {

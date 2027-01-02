@@ -9,7 +9,7 @@ AssistLexFlow exposes five interfaces sharing the same naming, hardware detectio
 
 ### Native ABI and ownership
 
-Product 1.1.1 uses native ABI 2.0.0 (`0x020000`). Rebuild native clients and addons together. Check `alf_abi_version() == ALF_ABI_VERSION` before calling even a by-value default constructor. Python, Node and safe Rust check before using native layouts. Raw Rust callers have the same obligations as C callers. C++ consumers must rebuild with matching headers and compiler settings.
+Product 2.0.0 uses native ABI 2.0.0 (`0x020000`). Rebuild native clients and addons together. Check `alf_abi_version() == ALF_ABI_VERSION` before calling even a by-value default constructor. Python, Node and safe Rust check before using native layouts. Raw Rust callers have the same obligations as C callers. C++ consumers must rebuild with matching headers and compiler settings.
 
 - Start each config with its `*_default()` function. All three configs require exact sizes, including the optimization config embedded in the relay. Changing a by-value layout or array stride requires another ABI generation. Both stats records are fixed.
 - Initialize `struct_size` in hardware profile and resource usage outputs to `sizeof(record)`. A short buffer, including size zero, fails before the payload is written. A larger buffer receives the known prefix and its size.
@@ -20,7 +20,7 @@ Product 1.1.1 uses native ABI 2.0.0 (`0x020000`). Rebuild native clients and add
 
 | Layer | Function / Method | Notes |
 | --- | --- | --- |
-| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `1.1.1` / `0x020000` ABI |
+| C99 ABI | `alf_version()`, `alf_abi_version()`, `alf_get_hardware_profile(&out)` | `2.0.0` / `0x020000` ABI |
 | C++20 | `assistlexflow::version()`, `assistlexflow::abi_version()`, `probe_hardware()` | `HardwareProfile` struct |
 | Python | `version()`, `abi_version()`, `capabilities()`, `hardware_profile()` | Returns `Capabilities` & `HardwareProfile` |
 | Node.js | `version()`, `abiVersion()`, `capabilities()`, `hardwareProfile()` | CamelCase fields (`bestBackend`, `vramFreeMb`, `cudaPluginAvailable`, etc.) |
@@ -84,8 +84,17 @@ Loopback-only HTTP/1.1 proxy with connection pooling, `TCP_NODELAY` SSE streamin
 | `X-AssistLexFlow-Reasoning: off \| on \| unset` | Overrides request reasoning budget hint without mutating unrelated fields. |
 | `X-AssistLexFlow-Profile: tool \| balanced \| voice` | Applies `SamplingProfile` defaults for that request. |
 
-## 5. `LocalServer` & Auto-Scaling
+## 5. `LocalServer`, Auto-Scaling & Async Execution (v2.0.0)
 
 `LocalServer` (`alf_server_*` / `LocalServerProcess`) spawns `llama-server` on `127.0.0.1` (ephemeral port `0` supported) with Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`) and automatic resolution of bundled `llama-server` binaries and optional `assistlexflow-cuda` plugins.
 - Default context baseline: **`65536`**
-- When `auto_scale = true` (`autoScale: true` in Node.js): the C++20 planner `plan_server_config()` (called internally by `LocalServer`; not exported as a standalone Python/Node function) inspects host VRAM/RAM/CPU cores to pick `--device`, `--threads`, `--flash-attn`, `-ctk`/`-ctv q8_0` (on tight VRAM), `--fit`, and `--ngl` while respecting every explicit user override (`n_gpu_layers`, `batch_size`, `ubatch_size`, `kv_unified`, `no_mmap`, `mlock`, `no_kv_offload`, `spec_type`, `draft_model`, `draft_n_max`, `extra_args`).
+- `auto_provision_server` (`autoProvisionServer` in Node.js): when enabled and no explicit `server` path or local binary is found, `LocalServer::start()` automatically provisions the version-matched `llama-server` runtime via `ensure_llama_server_runtime()`.
+- `active_backend()` (`alf_server_active_backend`, `LocalServer.active_backend`, `LocalServer.activeBackend`): returns the resolved execution backend (`cuda`, `vulkan`, `metal`, `cpu`, etc.) after hardware planning.
+- Lifecycle & resource controls: `state()`, `unload()`, `ensure_loaded()`, `switch_model()`, `touch_activity()`, `resource_usage()`, and `RelayServer.attach_server(server)` are exposed across C, C++, Rust, Python, and Node.js.
+- When `auto_scale = true` (`autoScale: true` in Node.js): the C++20 planner `plan_server_config()` inspects host VRAM/RAM/CPU cores to pick `--device`, `--threads`, `--flash-attn`, `-ctk`/`-ctv q8_0` (on tight VRAM), `--fit`, and `--ngl` while respecting every explicit user override (`n_gpu_layers`, `batch_size`, `ubatch_size`, `kv_unified`, `no_mmap`, `mlock`, `no_kv_offload`, `spec_type`, `draft_model`, `draft_n_max`, `extra_args`).
+
+## 6. Sync / Async SDK Concurrency & Model Manager
+
+- **Rust (`features = ["client", "async"]`):** Every blocking handle supports both synchronous and Tokio async APIs (`LocalServer::{start,wait_ready,stop,unload,ensure_loaded,switch_model}_async`, `RelayServer::{start,stop}_async`, `Client::{generate_async,generate_stream_async}`, `ModelManager::{resolve_cached,download,download_async_with_progress,delete}_async`, and `ensure_llama_server_async`) via `tokio::task::spawn_blocking` and bounded `mpsc` channels.
+- **Python 3.10+:** Full sync + async parity on `LocalServer` (`astart`, `await_ready`, `astop`, `aunload`, `aensure_loaded`, `aswitch_model`, `aclose`, `async with`), `RelayServer` (`astart`, `astop`, `aclose`, `async with`), `ModelManager` (`resolve_cached`/`aresolve_cached`, `download`/`adownload`, `delete`/`adelete`), `ensure_llama_server`/`aensure_llama_server`, and `CancelToken` — all running off the GIL/event loop.
+- **Node.js 18+ (Async-Only for I/O & Lifecycle):** All blocking lifecycle and download operations (`LocalServer.{start,waitReady,stop,unload,ensureLoaded,switchModel,close}`, `RelayServer.{start,stop,close}`, `ModelManager.{resolveCached,download,delete}`, `ensureLlamaServer`) execute on libuv worker threads via `napi_create_async_work`, return `Promise`, and support `await using` (`Symbol.asyncDispose`) and `CancelToken` without blocking the JS event loop.

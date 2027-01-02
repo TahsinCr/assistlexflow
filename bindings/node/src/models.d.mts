@@ -42,3 +42,32 @@ export class ModelRegistry {
 }
 
 export const defaultRegistry: ModelRegistry;
+
+export class CancelToken {
+  constructor();
+  readonly closed: boolean;
+  readonly isCancelled: boolean;
+  cancel(): void;
+  close(): void;
+  [Symbol.dispose](): void;
+}
+
+export interface DownloadOptions {
+  cancelToken?: CancelToken | null;
+  onProgress?: ((downloadedBytes: number, totalBytes: number) => void) | null;
+}
+
+export interface EnsureLlamaServerOptions extends DownloadOptions {
+  version?: string | null;
+  cacheDir?: string | null;
+}
+
+export function ensureLlamaServer(options?: EnsureLlamaServerOptions): Promise<string>;
+
+export class ModelManager {
+  constructor(cacheDir?: string | null);
+  readonly cacheDir: string;
+  resolveCached(kind: string, nameOrFamily: string, quant: string, options?: { verify?: boolean }): Promise<string>;
+  download(kind: string, nameOrFamily: string, quant: string, options?: DownloadOptions): Promise<string>;
+  delete(kind: string, nameOrFamily: string, quant: string): Promise<void>;
+}

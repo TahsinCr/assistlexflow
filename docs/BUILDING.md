@@ -54,15 +54,15 @@ python3 tools/package_release.py --build-dir build/package-vulkan --cuda-build-d
 python3 tools/ci_sdk.py dist
 ```
 
-The source and npm release version use SemVer (`1.1.1`), Python distributions use PEP 440 (`1.1.1`), and CMake uses `1.1.1`. Native ABI 2.0.0 (`0x020000`) is independent. Shared library identities are `libassistlexflow.so.2`, `libassistlexflow.2.dylib` and `assistlexflow-2.dll`.
+The source and npm release version use SemVer (`2.0.0`), Python distributions use PEP 440 (`2.0.0`), and CMake uses `2.0.0`. Native ABI 2.0.0 (`0x020000`) is independent. Shared library identities are `libassistlexflow.so.2`, `libassistlexflow.2.dylib` and `assistlexflow-2.dll`.
 
 ### PyPI and npm Release Bootstrap
 
-Run `.github/workflows/release.yml` manually with **Publish** disabled to build and validate `verified-release`. Before tagging `v1.1.1`, configure PyPI pending publishers (`assistlexflow` and `assistlexflow-cuda` on environment `pypi`), perform the one-time initial npm publish from `verified-release` (`assistlexflow-1.1.1.tgz` and `@tahsincr/assistlexflow-*` tarballs under `--tag latest`), and add npm Trusted Publishing (`workflow: release.yml`, environment `npm`). Then tag and push:
+Run `.github/workflows/release.yml` manually with **Publish** disabled to build and validate `verified-release`. Before tagging `v2.0.0`, configure PyPI pending publishers (`assistlexflow` and `assistlexflow-cuda` on environment `pypi`), perform the one-time initial npm publish from `verified-release` (`assistlexflow-2.0.0.tgz` and `@tahsincr/assistlexflow-*` tarballs under `--tag latest`), and add npm Trusted Publishing (`workflow: release.yml`, environment `npm`). Then tag and push:
 
 ```sh
-git tag -s v1.1.1 RELEASE_COMMIT_SHA -m "Release v1.1.1"
-git push origin refs/tags/v1.1.1
+git tag -s v2.0.0 RELEASE_COMMIT_SHA -m "Release v2.0.0"
+git push origin refs/tags/v2.0.0
 ```
 
 ## Installed Artifacts (`cmake --install`)

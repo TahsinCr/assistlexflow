@@ -191,9 +191,16 @@ static void finalize_server(napi_env env, void * data, void * hint) {
     }
 }
 
+static void finalize_cancel_token(napi_env env, void * data, void * hint) {
+    (void)env;
+    (void)hint;
+    if (data) alf_cancel_token_free((alf_cancel_token_t *)data);
+}
+
 static const napi_type_tag optimizer_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc41ULL};
 static const napi_type_tag relay_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc42ULL};
 static const napi_type_tag server_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc43ULL};
+static const napi_type_tag cancel_token_tag = {0x443192d17b9c45a1ULL, 0xb8b5d1a4204fdc44ULL};
 
 static napi_value wrap_handle(napi_env env, void * ptr, const napi_type_tag * tag, napi_finalize release) {
     napi_value obj = NULL;
@@ -351,9 +358,9 @@ static napi_value js_close(napi_env env, napi_callback_info info) {
     napi_value obj = NULL;
     void * ptr = NULL;
     napi_get_cb_info(env, info, &argc, &obj, NULL, NULL);
-    const napi_type_tag * tags[] = {&optimizer_tag, &relay_tag, &server_tag};
-    const napi_finalize release[] = {finalize_optimizer, finalize_relay, finalize_server};
-    for (size_t i = 0; argc && i < 3; ++i) {
+    const napi_type_tag * tags[] = {&optimizer_tag, &relay_tag, &server_tag, &cancel_token_tag};
+    const napi_finalize release[] = {finalize_optimizer, finalize_relay, finalize_server, finalize_cancel_token};
+    for (size_t i = 0; argc && i < 4; ++i) {
         bool matches = false;
         if (napi_check_object_type_tag(env, obj, tags[i], &matches) == napi_ok && matches) {
             if (napi_remove_wrap(env, obj, &ptr) == napi_ok) release[i](env, ptr, NULL);
@@ -403,14 +410,326 @@ static napi_value js_relay_create(napi_env env, napi_callback_info info) {
     return wrap_handle(env, relay, &relay_tag, finalize_relay);
 }
 
+static const char * server_state_name(alf_server_state_t st) {
+    switch (st) {
+        case ALF_SERVER_STOPPED: return "stopped";
+        case ALF_SERVER_LOADING: return "loading";
+        case ALF_SERVER_WARM: return "warm";
+        case ALF_SERVER_IDLE_UNLOADED: return "idle_unloaded";
+        case ALF_SERVER_FAILED:
+        default: return "failed";
+    }
+}
+
+typedef struct server_cfg_storage {
+    char * model;
+    char * server;
+    char * alias;
+    char * device;
+    char * ngl;
+    char * ctk;
+    char * ctv;
+    char * fit;
+    char * fa;
+    char * spec;
+    char * draft;
+} server_cfg_storage_t;
+
+static void free_server_cfg_storage(server_cfg_storage_t * s) {
+    free(s->model);
+    free(s->server);
+    free(s->alias);
+    free(s->device);
+    free(s->ngl);
+    free(s->ctk);
+    free(s->ctv);
+    free(s->fit);
+    free(s->fa);
+    free(s->spec);
+    free(s->draft);
+    memset(s, 0, sizeof(*s));
+}
+
+static void parse_server_cfg(napi_env env, napi_value obj, alf_server_config_t * cfg, server_cfg_storage_t * s) {
+    memset(s, 0, sizeof(*s));
+    *cfg = alf_server_config_default();
+    s->model = opt_str_alloc(env, obj, "model");
+    s->server = opt_str_alloc(env, obj, "server");
+    s->alias = opt_str_alloc(env, obj, "alias");
+    s->device = opt_str_alloc(env, obj, "device");
+    s->ngl = opt_str_alloc(env, obj, "nGpuLayers");
+    s->ctk = opt_str_alloc(env, obj, "cacheTypeK");
+    s->ctv = opt_str_alloc(env, obj, "cacheTypeV");
+    s->fit = opt_str_alloc(env, obj, "fit");
+    s->fa = opt_str_alloc(env, obj, "flashAttn");
+    s->spec = opt_str_alloc(env, obj, "specType");
+    s->draft = opt_str_alloc(env, obj, "draftModel");
+
+    cfg->model = s->model;
+    cfg->server = s->server;
+    if (s->alias) cfg->alias = s->alias;
+    cfg->device = s->device;
+    cfg->port = (uint16_t)opt_u32(env, obj, "port", 8080);
+    cfg->context = opt_u32(env, obj, "context", 65536);
+    cfg->parallel = opt_u32(env, obj, "parallel", 1);
+    cfg->threads = opt_u32(env, obj, "threads", 0);
+    cfg->reasoning = opt_i32(env, obj, "reasoning", 0);
+    cfg->auto_scale = opt_bool(env, obj, "autoScale", false) ? 1 : 0;
+    cfg->n_gpu_layers = s->ngl;
+    cfg->cache_type_k = s->ctk;
+    cfg->cache_type_v = s->ctv;
+    cfg->fit = s->fit;
+    cfg->flash_attn = s->fa;
+    cfg->spec_type = s->spec;
+    cfg->draft_model = s->draft;
+    cfg->draft_n_max = opt_u32(env, obj, "draftNMax", 0);
+    cfg->batch_size = opt_u32(env, obj, "batchSize", 0);
+    cfg->ubatch_size = opt_u32(env, obj, "ubatchSize", 0);
+    cfg->kv_unified = opt_bool(env, obj, "kvUnified", false) ? 1 : 0;
+    cfg->no_mmap = opt_bool(env, obj, "noMmap", false) ? 1 : 0;
+    cfg->mlock = opt_bool(env, obj, "mlock", false) ? 1 : 0;
+    cfg->no_kv_offload = opt_bool(env, obj, "noKvOffload", false) ? 1 : 0;
+    cfg->oom_score_adj = opt_i32(env, obj, "oomScoreAdj", 900);
+    cfg->auto_provision_server = opt_bool(env, obj, "autoProvisionServer", false) ? 1 : 0;
+}
+
+typedef enum {
+    ALF_ASYNC_RELAY_START = 1,
+    ALF_ASYNC_RELAY_STOP,
+    ALF_ASYNC_SERVER_START,
+    ALF_ASYNC_SERVER_WAIT_READY,
+    ALF_ASYNC_SERVER_STOP,
+    ALF_ASYNC_SERVER_UNLOAD,
+    ALF_ASYNC_SERVER_ENSURE_LOADED,
+    ALF_ASYNC_SERVER_SWITCH_MODEL,
+    ALF_ASYNC_MODEL_RESOLVE_CACHED,
+    ALF_ASYNC_MODEL_DOWNLOAD,
+    ALF_ASYNC_MODEL_DELETE,
+    ALF_ASYNC_RUNTIME_ENSURE_SERVER
+} alf_async_op_t;
+
+typedef struct {
+    uint64_t downloaded;
+    uint64_t total;
+} alf_progress_event_t;
+
+static void call_js_progress(napi_env env, napi_value js_cb, void * context, void * data) {
+    (void)context;
+    alf_progress_event_t * ev = (alf_progress_event_t *)data;
+    if (!ev) return;
+    if (env && js_cb) {
+        napi_value undef = NULL, args[2] = {NULL, NULL};
+        napi_get_undefined(env, &undef);
+        napi_create_double(env, (double)ev->downloaded, &args[0]);
+        napi_create_double(env, (double)ev->total, &args[1]);
+        napi_call_function(env, undef, js_cb, 2, args, NULL);
+    }
+    free(ev);
+}
+
+static int c_download_progress_trampoline(uint64_t downloaded, uint64_t total, void * ud) {
+    napi_threadsafe_function tsfn = (napi_threadsafe_function)ud;
+    if (!tsfn) return 0;
+    alf_progress_event_t * ev = (alf_progress_event_t *)malloc(sizeof(alf_progress_event_t));
+    if (!ev) return 0;
+    ev->downloaded = downloaded;
+    ev->total = total;
+    if (napi_call_threadsafe_function(tsfn, ev, napi_tsfn_nonblocking) != napi_ok) {
+        free(ev);
+    }
+    return 0;
+}
+
+typedef struct {
+    alf_async_op_t op;
+    napi_async_work work;
+    napi_deferred deferred;
+    napi_ref handle_ref;
+    napi_ref token_ref;
+    napi_threadsafe_function progress_tsfn;
+    void * handle;
+    alf_cancel_token_t * cancel;
+    char * str1;
+    char * str2;
+    char * str3;
+    char * str4;
+    uint32_t u32_arg;
+    int int_arg;
+    alf_server_config_t srv_cfg;
+    server_cfg_storage_t srv_storage;
+    alf_status_t status;
+    int bool_result;
+    char out_path[2048];
+    char error_msg[512];
+} alf_async_work_t;
+
+static void capture_worker_error(alf_async_work_t * w, alf_status_t st) {
+    w->status = st;
+    if (st != ALF_OK) {
+        const char * msg = alf_last_error();
+        if (!msg || !msg[0]) msg = alf_status_string(st);
+        snprintf(w->error_msg, sizeof(w->error_msg), "%s", msg ? msg : "AssistLexFlow error");
+    }
+}
+
+static void execute_alf_async(napi_env env, void * data) {
+    (void)env;
+    alf_async_work_t * w = (alf_async_work_t *)data;
+    w->status = ALF_OK;
+    switch (w->op) {
+        case ALF_ASYNC_RELAY_START:
+            capture_worker_error(w, alf_relay_start((alf_relay_t *)w->handle));
+            break;
+        case ALF_ASYNC_RELAY_STOP:
+            alf_relay_stop((alf_relay_t *)w->handle);
+            break;
+        case ALF_ASYNC_SERVER_START:
+            capture_worker_error(w, alf_server_start((alf_server_t *)w->handle, w->str1));
+            break;
+        case ALF_ASYNC_SERVER_WAIT_READY:
+            w->bool_result = alf_server_wait_ready((alf_server_t *)w->handle, w->u32_arg);
+            break;
+        case ALF_ASYNC_SERVER_STOP:
+            alf_server_stop((alf_server_t *)w->handle, w->u32_arg);
+            break;
+        case ALF_ASYNC_SERVER_UNLOAD:
+            capture_worker_error(w, alf_server_unload((alf_server_t *)w->handle, w->u32_arg));
+            break;
+        case ALF_ASYNC_SERVER_ENSURE_LOADED:
+            capture_worker_error(w, alf_server_ensure_loaded((alf_server_t *)w->handle, w->u32_arg));
+            break;
+        case ALF_ASYNC_SERVER_SWITCH_MODEL:
+            capture_worker_error(w, alf_server_switch_model((alf_server_t *)w->handle, &w->srv_cfg, w->u32_arg));
+            break;
+        case ALF_ASYNC_MODEL_RESOLVE_CACHED:
+            capture_worker_error(
+                w,
+                alf_model_resolve_cached(w->str1, w->str2, w->str3, w->str4, w->int_arg, w->out_path, sizeof(w->out_path)));
+            break;
+        case ALF_ASYNC_MODEL_DOWNLOAD:
+            capture_worker_error(
+                w,
+                alf_model_download(
+                    w->str1, w->str2, w->str3, w->str4, w->cancel,
+                    w->progress_tsfn ? c_download_progress_trampoline : NULL,
+                    w->progress_tsfn, w->out_path, sizeof(w->out_path)));
+            break;
+        case ALF_ASYNC_MODEL_DELETE:
+            capture_worker_error(w, alf_model_delete(w->str1, w->str2, w->str3, w->str4));
+            break;
+        case ALF_ASYNC_RUNTIME_ENSURE_SERVER:
+            capture_worker_error(
+                w,
+                alf_runtime_ensure_server(
+                    w->str1, w->str2, w->cancel,
+                    w->progress_tsfn ? c_download_progress_trampoline : NULL,
+                    w->progress_tsfn, w->out_path, sizeof(w->out_path)));
+            break;
+    }
+}
+
+static void free_alf_async(napi_env env, alf_async_work_t * w) {
+    if (!w) return;
+    if (w->progress_tsfn) napi_release_threadsafe_function(w->progress_tsfn, napi_tsfn_release);
+    if (w->handle_ref) napi_delete_reference(env, w->handle_ref);
+    if (w->token_ref) napi_delete_reference(env, w->token_ref);
+    if (w->work) napi_delete_async_work(env, w->work);
+    free(w->str1);
+    free(w->str2);
+    free(w->str3);
+    free(w->str4);
+    free_server_cfg_storage(&w->srv_storage);
+    free(w);
+}
+
+static void complete_alf_async(napi_env env, napi_status status, void * data) {
+    alf_async_work_t * w = (alf_async_work_t *)data;
+    if (status != napi_ok || w->status != ALF_OK) {
+        napi_value err = NULL, msg = NULL, code = NULL;
+        char code_buf[16];
+        snprintf(code_buf, sizeof(code_buf), "ALF_%d", (int)(w->status != ALF_OK ? w->status : ALF_ERR_RUNTIME));
+        napi_create_string_utf8(env, code_buf, NAPI_AUTO_LENGTH, &code);
+        const char * text = (w->status != ALF_OK && w->error_msg[0]) ? w->error_msg : "Async operation failed";
+        napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, code, msg, &err);
+        napi_reject_deferred(env, w->deferred, err);
+    } else {
+        napi_value val = NULL;
+        switch (w->op) {
+            case ALF_ASYNC_SERVER_WAIT_READY:
+                napi_get_boolean(env, w->bool_result != 0, &val);
+                break;
+            case ALF_ASYNC_MODEL_RESOLVE_CACHED:
+            case ALF_ASYNC_MODEL_DOWNLOAD:
+            case ALF_ASYNC_RUNTIME_ENSURE_SERVER:
+                napi_create_string_utf8(env, w->out_path, NAPI_AUTO_LENGTH, &val);
+                break;
+            default:
+                napi_get_undefined(env, &val);
+                break;
+        }
+        napi_resolve_deferred(env, w->deferred, val);
+    }
+    free_alf_async(env, w);
+}
+
+static napi_value queue_alf_async(napi_env env, alf_async_work_t * w, const char * label, napi_value keep_handle) {
+    napi_value promise = NULL, name = NULL;
+    if ((keep_handle && napi_create_reference(env, keep_handle, 1, &w->handle_ref) != napi_ok) ||
+        napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_promise(env, &w->deferred, &promise) != napi_ok ||
+        napi_create_async_work(env, NULL, name, execute_alf_async, complete_alf_async, w, &w->work) != napi_ok) {
+        free_alf_async(env, w);
+        napi_throw_error(env, NULL, "Failed to schedule async work");
+        return NULL;
+    }
+    if (napi_queue_async_work(env, w->work) != napi_ok) {
+        complete_alf_async(env, napi_generic_failure, w);
+    }
+    return promise;
+}
+
+static napi_value js_cancel_token_create(napi_env env, napi_callback_info info) {
+    (void)info;
+    alf_cancel_token_t * tok = alf_cancel_token_create();
+    if (!tok) {
+        napi_throw_error(env, NULL, "Failed to allocate CancelToken");
+        return NULL;
+    }
+    return wrap_handle(env, tok, &cancel_token_tag, finalize_cancel_token);
+}
+
+static napi_value js_cancel_token_cancel(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_cancel_token_t * tok = (alf_cancel_token_t *)unwrap_ptr(env, args[0], &cancel_token_tag, "Invalid cancel token");
+    if (tok) alf_cancel_token_cancel(tok);
+    return NULL;
+}
+
+static napi_value js_cancel_token_is_cancelled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_cancel_token_t * tok = (alf_cancel_token_t *)unwrap_ptr(env, args[0], &cancel_token_tag, "Invalid cancel token");
+    if (!tok) return NULL;
+    napi_value out = NULL;
+    napi_get_boolean(env, alf_cancel_token_is_cancelled(tok) != 0, &out);
+    return out;
+}
+
 static napi_value js_relay_start(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
     if (!relay) return NULL;
-    check_alf(env, alf_relay_start(relay));
-    return NULL;
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_RELAY_START;
+    w->handle = relay;
+    return queue_alf_async(env, w, "assistlexflow:relayStart", args[0]);
 }
 
 static napi_value js_relay_stop(napi_env env, napi_callback_info info) {
@@ -418,7 +737,30 @@ static napi_value js_relay_stop(napi_env env, napi_callback_info info) {
     napi_value args[1] = {NULL};
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
-    if (relay) alf_relay_stop(relay);
+    if (!relay) return NULL;
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_RELAY_STOP;
+    w->handle = relay;
+    return queue_alf_async(env, w, "assistlexflow:relayStop", args[0]);
+}
+
+static napi_value js_relay_attach_server(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_relay_t * relay = (alf_relay_t *)unwrap_ptr(env, args[0], &relay_tag, "Invalid relay handle");
+    if (!relay) return NULL;
+    alf_server_t * srv = NULL;
+    if (argc >= 2 && args[1]) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, args[1], &vt);
+        if (vt != napi_undefined && vt != napi_null) {
+            srv = (alf_server_t *)unwrap_ptr(env, args[1], &server_tag, "Invalid server handle");
+            if (!srv) return NULL;
+        }
+    }
+    alf_relay_attach_server(relay, srv);
     return NULL;
 }
 
@@ -469,59 +811,13 @@ static napi_value js_server_create(napi_env env, napi_callback_info info) {
         return NULL;
     }
 
-    alf_server_config_t cfg = alf_server_config_default();
-    char * model = opt_str_alloc(env, args[0], "model");
-    char * server = opt_str_alloc(env, args[0], "server");
-    char * alias = opt_str_alloc(env, args[0], "alias");
-    char * device = opt_str_alloc(env, args[0], "device");
-    char * ngl = opt_str_alloc(env, args[0], "nGpuLayers");
-    char * ctk = opt_str_alloc(env, args[0], "cacheTypeK");
-    char * ctv = opt_str_alloc(env, args[0], "cacheTypeV");
-    char * fit = opt_str_alloc(env, args[0], "fit");
-    char * fa = opt_str_alloc(env, args[0], "flashAttn");
-    char * spec = opt_str_alloc(env, args[0], "specType");
-    char * draft = opt_str_alloc(env, args[0], "draftModel");
-
-    cfg.model = model;
-    cfg.server = server;
-    if (alias) cfg.alias = alias;
-    cfg.device = device;
-    cfg.port = (uint16_t)opt_u32(env, args[0], "port", 8080);
-    cfg.context = opt_u32(env, args[0], "context", 65536);
-    cfg.parallel = opt_u32(env, args[0], "parallel", 1);
-    cfg.threads = opt_u32(env, args[0], "threads", 0);
-    cfg.reasoning = opt_i32(env, args[0], "reasoning", 0);
-    cfg.auto_scale = opt_bool(env, args[0], "autoScale", false) ? 1 : 0;
-    cfg.n_gpu_layers = ngl;
-    cfg.cache_type_k = ctk;
-    cfg.cache_type_v = ctv;
-    cfg.fit = fit;
-    cfg.flash_attn = fa;
-    cfg.spec_type = spec;
-    cfg.draft_model = draft;
-    cfg.draft_n_max = opt_u32(env, args[0], "draftNMax", 0);
-    cfg.batch_size = opt_u32(env, args[0], "batchSize", 0);
-    cfg.ubatch_size = opt_u32(env, args[0], "ubatchSize", 0);
-    cfg.kv_unified = opt_bool(env, args[0], "kvUnified", false) ? 1 : 0;
-    cfg.no_mmap = opt_bool(env, args[0], "noMmap", false) ? 1 : 0;
-    cfg.mlock = opt_bool(env, args[0], "mlock", false) ? 1 : 0;
-    cfg.no_kv_offload = opt_bool(env, args[0], "noKvOffload", false) ? 1 : 0;
-    cfg.oom_score_adj = opt_i32(env, args[0], "oomScoreAdj", 900);
-    cfg.auto_provision_server = opt_bool(env, args[0], "autoProvisionServer", false) ? 1 : 0;
+    alf_server_config_t cfg;
+    server_cfg_storage_t storage;
+    parse_server_cfg(env, args[0], &cfg, &storage);
 
     alf_server_t * srv = NULL;
     const alf_status_t st = alf_server_create(&cfg, &srv);
-    free(model);
-    free(server);
-    free(alias);
-    free(device);
-    free(ngl);
-    free(ctk);
-    free(ctv);
-    free(fit);
-    free(fa);
-    free(spec);
-    free(draft);
+    free_server_cfg_storage(&storage);
     if (!check_alf(env, st)) return NULL;
 
     return wrap_handle(env, srv, &server_tag, finalize_server);
@@ -533,11 +829,12 @@ static napi_value js_server_start(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
     if (!srv) return NULL;
-    char * log_file = (argc >= 2) ? dup_js_str(env, args[1], NULL) : NULL;
-    const alf_status_t st = alf_server_start(srv, log_file);
-    free(log_file);
-    check_alf(env, st);
-    return NULL;
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_START;
+    w->handle = srv;
+    if (argc >= 2) w->str1 = dup_js_str(env, args[1], NULL);
+    return queue_alf_async(env, w, "assistlexflow:serverStart", args[0]);
 }
 
 static napi_value js_server_wait_ready(napi_env env, napi_callback_info info) {
@@ -548,9 +845,12 @@ static napi_value js_server_wait_ready(napi_env env, napi_callback_info info) {
     if (!srv) return NULL;
     uint32_t timeout_ms = 300000;
     if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
-    napi_value out = NULL;
-    napi_get_boolean(env, alf_server_wait_ready(srv, timeout_ms) != 0, &out);
-    return out;
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_WAIT_READY;
+    w->handle = srv;
+    w->u32_arg = timeout_ms;
+    return queue_alf_async(env, w, "assistlexflow:serverWaitReady", args[0]);
 }
 
 static napi_value js_server_stop(napi_env env, napi_callback_info info) {
@@ -561,8 +861,222 @@ static napi_value js_server_stop(napi_env env, napi_callback_info info) {
     if (!srv) return NULL;
     uint32_t timeout_ms = 10000;
     if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
-    alf_server_stop(srv, timeout_ms);
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_STOP;
+    w->handle = srv;
+    w->u32_arg = timeout_ms;
+    return queue_alf_async(env, w, "assistlexflow:serverStop", args[0]);
+}
+
+static napi_value js_server_unload(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    uint32_t timeout_ms = 10000;
+    if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_UNLOAD;
+    w->handle = srv;
+    w->u32_arg = timeout_ms;
+    return queue_alf_async(env, w, "assistlexflow:serverUnload", args[0]);
+}
+
+static napi_value js_server_ensure_loaded(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    uint32_t timeout_ms = 300000;
+    if (argc >= 2) napi_get_value_uint32(env, args[1], &timeout_ms);
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_ENSURE_LOADED;
+    w->handle = srv;
+    w->u32_arg = timeout_ms;
+    return queue_alf_async(env, w, "assistlexflow:serverEnsureLoaded", args[0]);
+}
+
+static napi_value js_server_switch_model(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc < 2) {
+        napi_throw_type_error(env, NULL, "Expected (handle, config, timeoutMs?)");
+        return NULL;
+    }
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    uint32_t timeout_ms = 300000;
+    if (argc >= 3) napi_get_value_uint32(env, args[2], &timeout_ms);
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_SERVER_SWITCH_MODEL;
+    w->handle = srv;
+    w->u32_arg = timeout_ms;
+    parse_server_cfg(env, args[1], &w->srv_cfg, &w->srv_storage);
+    return queue_alf_async(env, w, "assistlexflow:serverSwitchModel", args[0]);
+}
+
+static napi_value js_server_touch_activity(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (srv) alf_server_touch_activity(srv);
     return NULL;
+}
+
+static napi_value js_server_state(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    napi_value out = NULL;
+    napi_create_string_utf8(env, server_state_name(alf_server_state(srv)), NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+static napi_value js_server_resource_usage(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    alf_resource_usage_t u;
+    memset(&u, 0, sizeof(u));
+    u.struct_size = sizeof(u);
+    if (!check_alf(env, alf_server_get_resource_usage(srv, &u))) return NULL;
+    napi_value out = NULL;
+    napi_create_object(env, &out);
+    set_prop_str(env, out, "state", server_state_name(u.state));
+    set_prop_u32(env, out, "rssMb", u.rss_mb);
+    set_prop_u32(env, out, "estimatedVramMb", u.estimated_vram_mb);
+    set_prop_u32(env, out, "vramBudgetMb", u.vram_budget_mb);
+    set_prop_u32(env, out, "activeThreads", u.active_threads);
+    set_prop_bool(env, out, "vramBudgetIsAdvisory", u.vram_budget_is_advisory != 0);
+    set_prop_u64(env, out, "idleElapsedMs", u.idle_elapsed_ms);
+    return out;
+}
+
+static napi_value js_model_default_cache_dir(napi_env env, napi_callback_info info) {
+    (void)info;
+    char buf[2048];
+    if (!check_alf(env, alf_model_default_cache_dir(buf, sizeof(buf)))) return NULL;
+    napi_value out = NULL;
+    napi_create_string_utf8(env, buf, NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+static napi_value js_model_resolve_cached(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value args[5] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc < 3) {
+        napi_throw_type_error(env, NULL, "Expected (kind, name, quant, cacheDir?, verify?)");
+        return NULL;
+    }
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_MODEL_RESOLVE_CACHED;
+    w->str1 = dup_js_str(env, args[0], NULL);
+    w->str2 = dup_js_str(env, args[1], NULL);
+    w->str3 = dup_js_str(env, args[2], NULL);
+    if (argc >= 4) w->str4 = dup_js_str(env, args[3], NULL);
+    if (argc >= 5) {
+        bool v = false;
+        napi_get_value_bool(env, args[4], &v);
+        w->int_arg = v ? 1 : 0;
+    }
+    return queue_alf_async(env, w, "assistlexflow:modelResolveCached", NULL);
+}
+
+static bool attach_cancel_and_progress(napi_env env, alf_async_work_t * w, napi_value tok_val, napi_value prog_val) {
+    if (tok_val) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, tok_val, &vt);
+        if (vt != napi_undefined && vt != napi_null) {
+            w->cancel = (alf_cancel_token_t *)unwrap_ptr(env, tok_val, &cancel_token_tag, "Invalid cancel token");
+            if (!w->cancel) return false;
+            if (napi_create_reference(env, tok_val, 1, &w->token_ref) != napi_ok) return false;
+        }
+    }
+    if (prog_val) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, prog_val, &vt);
+        if (vt == napi_function) {
+            napi_value name = NULL;
+            if (napi_create_string_utf8(env, "alf_progress", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+                napi_create_threadsafe_function(env, prog_val, NULL, name, 32, 1, NULL, NULL, NULL,
+                                                call_js_progress, &w->progress_tsfn) != napi_ok) {
+                napi_throw_error(env, NULL, "Failed to register progress callback");
+                return false;
+            }
+            napi_unref_threadsafe_function(env, w->progress_tsfn);
+        }
+    }
+    return true;
+}
+
+static napi_value js_model_download(napi_env env, napi_callback_info info) {
+    size_t argc = 6;
+    napi_value args[6] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc < 3) {
+        napi_throw_type_error(env, NULL, "Expected (kind, name, quant, cacheDir?, cancelToken?, onProgress?)");
+        return NULL;
+    }
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_MODEL_DOWNLOAD;
+    w->str1 = dup_js_str(env, args[0], NULL);
+    w->str2 = dup_js_str(env, args[1], NULL);
+    w->str3 = dup_js_str(env, args[2], NULL);
+    if (argc >= 4) w->str4 = dup_js_str(env, args[3], NULL);
+    if (!attach_cancel_and_progress(env, w, argc >= 5 ? args[4] : NULL, argc >= 6 ? args[5] : NULL)) {
+        free_alf_async(env, w);
+        return NULL;
+    }
+    return queue_alf_async(env, w, "assistlexflow:modelDownload", NULL);
+}
+
+static napi_value js_model_delete(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc < 3) {
+        napi_throw_type_error(env, NULL, "Expected (kind, name, quant, cacheDir?)");
+        return NULL;
+    }
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_MODEL_DELETE;
+    w->str1 = dup_js_str(env, args[0], NULL);
+    w->str2 = dup_js_str(env, args[1], NULL);
+    w->str3 = dup_js_str(env, args[2], NULL);
+    if (argc >= 4) w->str4 = dup_js_str(env, args[3], NULL);
+    return queue_alf_async(env, w, "assistlexflow:modelDelete", NULL);
+}
+
+static napi_value js_runtime_ensure_server(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_async_work_t * w = (alf_async_work_t *)calloc(1, sizeof(*w));
+    if (!w) { napi_throw_error(env, NULL, "OOM"); return NULL; }
+    w->op = ALF_ASYNC_RUNTIME_ENSURE_SERVER;
+    if (argc >= 1) w->str1 = dup_js_str(env, args[0], NULL);
+    if (argc >= 2) w->str2 = dup_js_str(env, args[1], NULL);
+    if (!attach_cancel_and_progress(env, w, argc >= 3 ? args[2] : NULL, argc >= 4 ? args[3] : NULL)) {
+        free_alf_async(env, w);
+        return NULL;
+    }
+    return queue_alf_async(env, w, "assistlexflow:runtimeEnsureServer", NULL);
 }
 
 static napi_value js_server_is_running(napi_env env, napi_callback_info info) {
@@ -634,16 +1148,31 @@ static napi_value init_module(napi_env env, napi_value exports) {
     ALF_REG("relayCreate", js_relay_create);
     ALF_REG("relayStart", js_relay_start);
     ALF_REG("relayStop", js_relay_stop);
+    ALF_REG("relayAttachServer", js_relay_attach_server);
     ALF_REG("relayPort", js_relay_port);
     ALF_REG("relayStats", js_relay_stats);
     ALF_REG("serverCreate", js_server_create);
     ALF_REG("serverStart", js_server_start);
     ALF_REG("serverWaitReady", js_server_wait_ready);
     ALF_REG("serverStop", js_server_stop);
+    ALF_REG("serverUnload", js_server_unload);
+    ALF_REG("serverEnsureLoaded", js_server_ensure_loaded);
+    ALF_REG("serverSwitchModel", js_server_switch_model);
+    ALF_REG("serverTouchActivity", js_server_touch_activity);
     ALF_REG("serverIsRunning", js_server_is_running);
+    ALF_REG("serverState", js_server_state);
     ALF_REG("serverPort", js_server_port);
     ALF_REG("serverBaseUrl", js_server_base_url);
     ALF_REG("serverActiveBackend", js_server_active_backend);
+    ALF_REG("serverResourceUsage", js_server_resource_usage);
+    ALF_REG("cancelTokenCreate", js_cancel_token_create);
+    ALF_REG("cancelTokenCancel", js_cancel_token_cancel);
+    ALF_REG("cancelTokenIsCancelled", js_cancel_token_is_cancelled);
+    ALF_REG("modelDefaultCacheDir", js_model_default_cache_dir);
+    ALF_REG("modelResolveCached", js_model_resolve_cached);
+    ALF_REG("modelDownload", js_model_download);
+    ALF_REG("modelDelete", js_model_delete);
+    ALF_REG("runtimeEnsureServer", js_runtime_ensure_server);
     return exports;
 }
 

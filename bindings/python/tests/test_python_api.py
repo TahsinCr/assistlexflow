@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import sys
@@ -70,8 +71,8 @@ class PythonSdkTest(unittest.TestCase):
             opt.optimize("{}")
 
     def test_runtime_and_hardware_profile(self) -> None:
-        self.assertEqual(alf.__version__, "1.1.1")
-        self.assertEqual(alf.version(), "1.1.1")
+        self.assertEqual(alf.__version__, "2.0.0")
+        self.assertEqual(alf.version(), "2.0.0")
         self.assertEqual(alf.abi_version(), 0x020000)
         hw = alf.hardware_profile()
         self.assertGreaterEqual(hw.cpu_cores, 1)
@@ -79,7 +80,7 @@ class PythonSdkTest(unittest.TestCase):
         self.assertIn(hw.best_backend, ("cuda", "metal", "vulkan", "cpu"))
 
         caps = alf.capabilities()
-        self.assertEqual(caps.version, "1.1.1")
+        self.assertEqual(caps.version, "2.0.0")
         self.assertEqual(caps.abi_version, "2.0.0")
         self.assertEqual(caps.abi_version_code, 0x020000)
 
@@ -190,6 +191,35 @@ class PythonSdkTest(unittest.TestCase):
         finally:
             upstream.shutdown()
             upstream.server_close()
+
+    def test_async_relay_server_and_model_manager(self) -> None:
+        async def _run() -> None:
+            upstream = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
+            t = threading.Thread(target=upstream.serve_forever, daemon=True)
+            t.start()
+            try:
+                port = upstream.server_address[1]
+                rcfg = alf.RelayConfig(upstream=f"http://127.0.0.1:{port}", port=0)
+                async with alf.RelayServer(rcfg) as relay:
+                    self.assertGreater(relay.port, 0)
+                with alf.CancelToken() as tok:
+                    self.assertFalse(tok.is_cancelled)
+                    tok.cancel()
+                    self.assertTrue(tok.is_cancelled)
+                    mgr = alf.ModelManager()
+                    self.assertTrue(str(mgr.cache_dir))
+                    with self.assertRaises(alf.AssistLexFlowError):
+                        await mgr.adownload("llm", "qwen3.5-2b-mtp", "q4_k_s", cancel_token=tok)
+                srv = alf.LocalServer(alf.ServerConfig(model="dummy.gguf", device="none"))
+                self.assertEqual(srv.active_backend, "cpu")
+                self.assertEqual(srv.state, alf.ServerState.STOPPED)
+                self.assertEqual(srv.resource_usage().state, alf.ServerState.STOPPED)
+                await srv.aclose()
+            finally:
+                upstream.shutdown()
+                upstream.server_close()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

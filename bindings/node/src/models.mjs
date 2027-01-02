@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { native } from './_addon.mjs';
+import { NativeHandle, native } from './_addon.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const catalogPath = path.resolve(__dirname, '../../../manifests/models.catalog.json');
@@ -135,3 +135,60 @@ export class ModelRegistry {
 }
 
 export const defaultRegistry = new ModelRegistry();
+
+export class CancelToken extends NativeHandle {
+  constructor() {
+    super(native.cancelTokenCreate(), native.close);
+  }
+
+  cancel() {
+    if (!this.closed) native.cancelTokenCancel(this._h);
+  }
+
+  get isCancelled() {
+    return !this.closed && native.cancelTokenIsCancelled(this._h);
+  }
+}
+
+export async function ensureLlamaServer({
+  version = null,
+  cacheDir = null,
+  cancelToken = null,
+  onProgress = null,
+} = {}) {
+  return native.runtimeEnsureServer(
+    version,
+    cacheDir,
+    cancelToken ? cancelToken._h : null,
+    onProgress,
+  );
+}
+
+export class ModelManager {
+  constructor(cacheDir = null) {
+    this._cacheDir = cacheDir ?? null;
+  }
+
+  get cacheDir() {
+    return this._cacheDir ?? native.modelDefaultCacheDir();
+  }
+
+  async resolveCached(kind, nameOrFamily, quant, { verify = false } = {}) {
+    return native.modelResolveCached(kind, nameOrFamily, quant, this._cacheDir, Boolean(verify));
+  }
+
+  async download(kind, nameOrFamily, quant, { cancelToken = null, onProgress = null } = {}) {
+    return native.modelDownload(
+      kind,
+      nameOrFamily,
+      quant,
+      this._cacheDir,
+      cancelToken ? cancelToken._h : null,
+      onProgress,
+    );
+  }
+
+  async delete(kind, nameOrFamily, quant) {
+    await native.modelDelete(kind, nameOrFamily, quant, this._cacheDir);
+  }
+}

@@ -3,6 +3,7 @@ use crate::hardware::{BackendMode, ResourceUsage, ServerState};
 use crate::sys;
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -215,14 +216,14 @@ impl ServerConfig {
     }
 }
 
-pub struct LocalServer {
-    pub(crate) ptr: *mut sys::alf_server_t,
+struct ServerInner {
+    ptr: *mut sys::alf_server_t,
 }
 
-unsafe impl Send for LocalServer {}
-unsafe impl Sync for LocalServer {}
+unsafe impl Send for ServerInner {}
+unsafe impl Sync for ServerInner {}
 
-impl Drop for LocalServer {
+impl Drop for ServerInner {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             unsafe { sys::alf_server_free(self.ptr) };
@@ -230,12 +231,21 @@ impl Drop for LocalServer {
     }
 }
 
+#[derive(Clone)]
+pub struct LocalServer {
+    inner: Arc<ServerInner>,
+}
+
 impl LocalServer {
+    pub(crate) fn as_raw(&self) -> *mut sys::alf_server_t {
+        self.inner.ptr
+    }
+
     pub fn new(config: &ServerConfig) -> Result<Self> {
         let mut ptr = std::ptr::null_mut();
         let rc = config.with_raw(|raw| unsafe { sys::alf_server_create(raw, &mut ptr) })?;
         check_status(rc)?;
-        Ok(Self { ptr })
+        Ok(Self { inner: Arc::new(ServerInner { ptr }) })
     }
 
     pub fn start(&self, log_file: Option<&PathBuf>) -> Result<()> {
@@ -248,7 +258,7 @@ impl LocalServer {
         };
         check_status(unsafe {
             sys::alf_server_start(
-                self.ptr,
+                self.inner.ptr,
                 c_log.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             )
         })
@@ -256,51 +266,51 @@ impl LocalServer {
 
     pub fn wait_ready(&self, timeout: Duration) -> bool {
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
-        unsafe { sys::alf_server_wait_ready(self.ptr, ms) != 0 }
+        unsafe { sys::alf_server_wait_ready(self.inner.ptr, ms) != 0 }
     }
 
     pub fn stop(&self, graceful_timeout: Duration) {
         let ms = graceful_timeout.as_millis().min(u32::MAX as u128) as u32;
-        unsafe { sys::alf_server_stop(self.ptr, ms) };
+        unsafe { sys::alf_server_stop(self.inner.ptr, ms) };
     }
 
     pub fn unload(&self, graceful_timeout: Duration) -> Result<()> {
         let ms = graceful_timeout.as_millis().min(u32::MAX as u128) as u32;
-        check_status(unsafe { sys::alf_server_unload(self.ptr, ms) })
+        check_status(unsafe { sys::alf_server_unload(self.inner.ptr, ms) })
     }
 
     pub fn ensure_loaded(&self, timeout: Duration) -> Result<()> {
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
-        check_status(unsafe { sys::alf_server_ensure_loaded(self.ptr, ms) })
+        check_status(unsafe { sys::alf_server_ensure_loaded(self.inner.ptr, ms) })
     }
 
     pub fn switch_model(&self, new_config: &ServerConfig, timeout: Duration) -> Result<()> {
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
         let rc = new_config
-            .with_raw(|raw| unsafe { sys::alf_server_switch_model(self.ptr, raw, ms) })?;
+            .with_raw(|raw| unsafe { sys::alf_server_switch_model(self.inner.ptr, raw, ms) })?;
         check_status(rc)
     }
 
     pub fn touch_activity(&self) {
-        unsafe { sys::alf_server_touch_activity(self.ptr) };
+        unsafe { sys::alf_server_touch_activity(self.inner.ptr) };
     }
 
     pub fn is_running(&self) -> bool {
-        unsafe { sys::alf_server_is_running(self.ptr) != 0 }
+        unsafe { sys::alf_server_is_running(self.inner.ptr) != 0 }
     }
 
     pub fn state(&self) -> ServerState {
-        ServerState::from_raw(unsafe { sys::alf_server_state(self.ptr) })
+        ServerState::from_raw(unsafe { sys::alf_server_state(self.inner.ptr) })
     }
 
     pub fn port(&self) -> u16 {
-        unsafe { sys::alf_server_port(self.ptr) }
+        unsafe { sys::alf_server_port(self.inner.ptr) }
     }
 
     pub fn base_url(&self) -> Result<String> {
         let mut buf = [0u8; 256];
         check_status(unsafe {
-            sys::alf_server_base_url(self.ptr, buf.as_mut_ptr() as *mut _, buf.len())
+            sys::alf_server_base_url(self.inner.ptr, buf.as_mut_ptr() as *mut _, buf.len())
         })?;
         Ok(unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
             .to_string_lossy()
@@ -310,7 +320,7 @@ impl LocalServer {
     pub fn active_backend(&self) -> Result<String> {
         let mut buf = [0u8; 64];
         check_status(unsafe {
-            sys::alf_server_active_backend(self.ptr, buf.as_mut_ptr() as *mut _, buf.len())
+            sys::alf_server_active_backend(self.inner.ptr, buf.as_mut_ptr() as *mut _, buf.len())
         })?;
         Ok(unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
             .to_string_lossy()
@@ -322,7 +332,7 @@ impl LocalServer {
             struct_size: std::mem::size_of::<sys::alf_resource_usage_t>() as u32,
             ..Default::default()
         };
-        check_status(unsafe { sys::alf_server_get_resource_usage(self.ptr, &mut raw) })?;
+        check_status(unsafe { sys::alf_server_get_resource_usage(self.inner.ptr, &mut raw) })?;
         Ok(ResourceUsage {
             state: ServerState::from_raw(raw.state),
             rss_mb: raw.rss_mb,
@@ -332,5 +342,53 @@ impl LocalServer {
             vram_budget_is_advisory: raw.vram_budget_is_advisory != 0,
             idle_elapsed_ms: raw.idle_elapsed_ms,
         })
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn start_async(&self, log_file: Option<PathBuf>) -> Result<()> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.start(log_file.as_ref()))
+            .await
+            .map_err(|e| Error::Runtime(format!("server start task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn wait_ready_async(&self, timeout: Duration) -> Result<bool> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.wait_ready(timeout))
+            .await
+            .map_err(|e| Error::Runtime(format!("server wait_ready task join error: {e}")))
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn stop_async(&self, graceful_timeout: Duration) -> Result<()> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.stop(graceful_timeout))
+            .await
+            .map_err(|e| Error::Runtime(format!("server stop task join error: {e}")))
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn unload_async(&self, graceful_timeout: Duration) -> Result<()> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.unload(graceful_timeout))
+            .await
+            .map_err(|e| Error::Runtime(format!("server unload task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn ensure_loaded_async(&self, timeout: Duration) -> Result<()> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.ensure_loaded(timeout))
+            .await
+            .map_err(|e| Error::Runtime(format!("server ensure_loaded task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn switch_model_async(&self, new_config: ServerConfig, timeout: Duration) -> Result<()> {
+        let srv = self.clone();
+        tokio::task::spawn_blocking(move || srv.switch_model(&new_config, timeout))
+            .await
+            .map_err(|e| Error::Runtime(format!("server switch_model task join error: {e}")))?
     }
 }

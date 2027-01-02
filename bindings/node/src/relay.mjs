@@ -1,6 +1,8 @@
 import { NativeHandle, native } from './_addon.mjs';
 import { encodeOptConfig } from './optimizer.mjs';
 
+const ASYNC_DISPOSE = Symbol.asyncDispose ?? Symbol.for('Symbol.asyncDispose');
+
 export class RelayServer extends NativeHandle {
   constructor(config = {}) {
     const encoded = {
@@ -16,12 +18,17 @@ export class RelayServer extends NativeHandle {
     super(native.relayCreate(encoded), native.close);
   }
 
-  start() {
-    native.relayStart(this._h);
+  attachServer(server) {
+    native.relayAttachServer(this._h, server ? server._h : null);
   }
 
-  stop() {
-    native.relayStop(this._h);
+  async start() {
+    await native.relayStart(this._h);
+  }
+
+  async stop() {
+    if (this.closed) return;
+    await native.relayStop(this._h);
   }
 
   get port() {
@@ -35,5 +42,16 @@ export class RelayServer extends NativeHandle {
 
   stats() {
     return native.relayStats(this._h);
+  }
+
+  async close() {
+    if (!this.closed) {
+      await native.relayStop(this._h);
+      super.close();
+    }
+  }
+
+  async [ASYNC_DISPOSE]() {
+    await this.close();
   }
 }

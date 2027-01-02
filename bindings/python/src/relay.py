@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from ctypes import byref, c_void_p
 from threading import RLock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._native import AlfRelayStats, check, cstr_opt, lib, serialized
 from .optimizer import to_c_opt_config
 from .types import RelayConfig, RelayStats
+
+if TYPE_CHECKING:
+    from .server import LocalServer
 
 
 class RelayServer:
@@ -28,6 +32,13 @@ class RelayServer:
 
         self._handle = c_void_p()
         check(lib().alf_relay_create(byref(c_cfg), byref(self._handle)))
+
+    @serialized
+    def attach_server(self, server: LocalServer | None) -> None:
+        if not self._handle.value:
+            raise RuntimeError("RelayServer is closed")
+        srv_h = server._handle if (server is not None and server._handle.value) else None
+        lib().alf_relay_attach_server(self._handle, srv_h)
 
     @serialized
     def start(self) -> None:
@@ -59,6 +70,22 @@ class RelayServer:
 
     def __exit__(self, *_args: Any) -> None:
         self.close()
+
+    async def __aenter__(self) -> RelayServer:
+        await self.astart()
+        return self
+
+    async def __aexit__(self, *_args: Any) -> None:
+        await self.aclose()
+
+    async def astart(self) -> None:
+        await asyncio.to_thread(self.start)
+
+    async def astop(self) -> None:
+        await asyncio.to_thread(self.stop)
+
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self.close)
 
     @property
     @serialized

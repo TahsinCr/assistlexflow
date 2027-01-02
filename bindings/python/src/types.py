@@ -138,3 +138,22 @@ class ServerConfig:
     no_kv_offload: bool = False
     oom_score_adj: int | None = 900
     auto_provision_server: bool = False
+
+
+class ServerState(str, Enum):
+    STOPPED = "stopped"
+    LOADING = "loading"
+    WARM = "warm"
+    IDLE_UNLOADED = "idle_unloaded"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceUsage:
+    state: ServerState
+    rss_mb: int
+    estimated_vram_mb: int
+    vram_budget_mb: int
+    active_threads: int
+    vram_budget_is_advisory: bool
+    idle_elapsed_ms: int

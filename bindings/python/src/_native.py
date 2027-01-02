@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from ctypes import (
     CDLL,
+    CFUNCTYPE,
     POINTER,
     Structure,
     c_char,
@@ -291,6 +292,22 @@ class AlfServerConfig(Structure):
     ]
 
 
+class AlfResourceUsage(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("state", c_int32),
+        ("rss_mb", c_uint32),
+        ("estimated_vram_mb", c_uint32),
+        ("vram_budget_mb", c_uint32),
+        ("active_threads", c_uint32),
+        ("vram_budget_is_advisory", c_int),
+        ("idle_elapsed_ms", c_uint64),
+    ]
+
+
+ALF_DOWNLOAD_PROGRESS_CB = CFUNCTYPE(c_int, c_uint64, c_uint64, c_void_p)
+
+
 _LIB: CDLL | None = None
 
 
@@ -371,6 +388,9 @@ def lib() -> CDLL:
     cdll.alf_relay_get_stats.argtypes = [c_void_p, POINTER(AlfRelayStats)]
     cdll.alf_relay_get_stats.restype = c_int
 
+    cdll.alf_relay_attach_server.argtypes = [c_void_p, c_void_p]
+    cdll.alf_relay_attach_server.restype = None
+
     cdll.alf_server_create.argtypes = [POINTER(AlfServerConfig), POINTER(c_void_p)]
     cdll.alf_server_create.restype = c_int
 
@@ -398,6 +418,57 @@ def lib() -> CDLL:
     cdll.alf_server_active_backend.argtypes = [c_void_p, ctypes.c_char_p, c_size_t]
     cdll.alf_server_active_backend.restype = c_int
 
+    cdll.alf_server_state.argtypes = [c_void_p]
+    cdll.alf_server_state.restype = c_int32
+
+    cdll.alf_server_switch_model.argtypes = [c_void_p, POINTER(AlfServerConfig), c_uint32]
+    cdll.alf_server_switch_model.restype = c_int
+
+    cdll.alf_server_unload.argtypes = [c_void_p, c_uint32]
+    cdll.alf_server_unload.restype = c_int
+
+    cdll.alf_server_ensure_loaded.argtypes = [c_void_p, c_uint32]
+    cdll.alf_server_ensure_loaded.restype = c_int
+
+    cdll.alf_server_touch_activity.argtypes = [c_void_p]
+    cdll.alf_server_touch_activity.restype = None
+
+    cdll.alf_server_get_resource_usage.argtypes = [c_void_p, POINTER(AlfResourceUsage)]
+    cdll.alf_server_get_resource_usage.restype = c_int
+
+    cdll.alf_cancel_token_create.argtypes = []
+    cdll.alf_cancel_token_create.restype = c_void_p
+
+    cdll.alf_cancel_token_cancel.argtypes = [c_void_p]
+    cdll.alf_cancel_token_cancel.restype = None
+
+    cdll.alf_cancel_token_is_cancelled.argtypes = [c_void_p]
+    cdll.alf_cancel_token_is_cancelled.restype = c_int
+
+    cdll.alf_cancel_token_free.argtypes = [c_void_p]
+    cdll.alf_cancel_token_free.restype = None
+
+    cdll.alf_model_default_cache_root.argtypes = [ctypes.c_char_p, c_size_t]
+    cdll.alf_model_default_cache_root.restype = c_int
+
+    cdll.alf_model_default_cache_dir.argtypes = [ctypes.c_char_p, c_size_t]
+    cdll.alf_model_default_cache_dir.restype = c_int
+
+    cdll.alf_model_resolve_cached.argtypes = [c_char_p, c_char_p, c_char_p, c_char_p, c_int, ctypes.c_char_p, c_size_t]
+    cdll.alf_model_resolve_cached.restype = c_int
+
+    cdll.alf_model_download.argtypes = [c_char_p, c_char_p, c_char_p, c_char_p, c_void_p, c_void_p, c_void_p, ctypes.c_char_p, c_size_t]
+    cdll.alf_model_download.restype = c_int
+
+    cdll.alf_model_delete.argtypes = [c_char_p, c_char_p, c_char_p, c_char_p]
+    cdll.alf_model_delete.restype = c_int
+
+    cdll.alf_model_verify_sha256.argtypes = [c_char_p, c_char_p]
+    cdll.alf_model_verify_sha256.restype = c_int
+
+    cdll.alf_runtime_ensure_server.argtypes = [c_char_p, c_char_p, c_void_p, c_void_p, c_void_p, ctypes.c_char_p, c_size_t]
+    cdll.alf_runtime_ensure_server.restype = c_int
+
     _LIB = cdll
     return cdll
 
@@ -424,11 +495,13 @@ def cstr_opt(val: str | os.PathLike[str] | None) -> bytes | None:
 
 
 __all__ = [
+    "ALF_DOWNLOAD_PROGRESS_CB",
     "AlfHardwareProfile",
     "AlfOptimizationConfig",
     "AlfOptimizationStats",
     "AlfRelayConfig",
     "AlfRelayStats",
+    "AlfResourceUsage",
     "AlfServerConfig",
     "AssistLexFlowError",
     "EXPECTED_ABI_VERSION",

@@ -1,7 +1,16 @@
 """AssistLexFlow Python SDK (Python 3.10+ over pure C99 runtime)."""
 
 from ._native import AssistLexFlowError
-from .models import DEFAULT_CATALOG, DEFAULT_REGISTRY, ModelRegistry, ModelSpec
+from .models import (
+    DEFAULT_CATALOG,
+    DEFAULT_REGISTRY,
+    CancelToken,
+    ModelManager,
+    ModelRegistry,
+    ModelSpec,
+    aensure_llama_server,
+    ensure_llama_server,
+)
 from .optimizer import RequestOptimizer
 from .relay import RelayServer
 from .runtime import abi_version, capabilities, hardware_profile, version
@@ -14,11 +23,13 @@ from .types import (
     ReasoningControl,
     RelayConfig,
     RelayStats,
+    ResourceUsage,
     SamplingProfile,
     ServerConfig,
+    ServerState,
 )
 
-__version__ = "1.1.1"
+__version__ = "2.0.0"
 
 
 def recommend_model(
@@ -35,11 +46,13 @@ def recommend_model(
 
 __all__ = [
     "AssistLexFlowError",
+    "CancelToken",
     "Capabilities",
     "DEFAULT_CATALOG",
     "DEFAULT_REGISTRY",
     "HardwareProfile",
     "LocalServer",
+    "ModelManager",
     "ModelRegistry",
     "ModelSpec",
     "OptimizationConfig",
@@ -49,11 +62,15 @@ __all__ = [
     "RelayServer",
     "RelayStats",
     "RequestOptimizer",
+    "ResourceUsage",
     "SamplingProfile",
     "ServerConfig",
+    "ServerState",
     "__version__",
     "abi_version",
+    "aensure_llama_server",
     "capabilities",
+    "ensure_llama_server",
     "hardware_profile",
     "recommend_model",
     "version",

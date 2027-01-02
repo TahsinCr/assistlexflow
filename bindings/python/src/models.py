@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import ctypes
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
+from ._native import ALF_DOWNLOAD_PROGRESS_CB, check, cstr_opt, lib
 from .runtime import hardware_profile
 
 _PREFERRED_QUANTS = (
@@ -202,3 +206,176 @@ class ModelRegistry:
 
 
 DEFAULT_REGISTRY = ModelRegistry()
+
+
+class CancelToken:
+    """Thread-safe cooperative cancellation token for model and runtime downloads."""
+
+    def __init__(self) -> None:
+        raw = lib().alf_cancel_token_create()
+        if not raw:
+            raise MemoryError("Failed to allocate alf_cancel_token_t")
+        self._handle = ctypes.c_void_p(raw)
+
+    def cancel(self) -> None:
+        if self._handle.value:
+            lib().alf_cancel_token_cancel(self._handle)
+
+    @property
+    def is_cancelled(self) -> bool:
+        return bool(self._handle.value and lib().alf_cancel_token_is_cancelled(self._handle))
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None) and self._handle.value:
+            lib().alf_cancel_token_free(self._handle)
+            self._handle = ctypes.c_void_p()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> CancelToken:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
+
+def _make_progress_cb(
+    on_progress: Callable[[int, int], bool | None] | None,
+) -> tuple[Any, ctypes.c_void_p | None]:
+    if on_progress is None:
+        return None, None
+
+    @ALF_DOWNLOAD_PROGRESS_CB
+    def _cb(done: int, total: int, _ud: Any) -> int:
+        try:
+            return 1 if on_progress(int(done), int(total)) is False else 0
+        except BaseException:
+            return 1
+
+    return _cb, ctypes.cast(_cb, ctypes.c_void_p)
+
+
+def ensure_llama_server(
+    version: str | None = None,
+    cache_dir: str | Path | None = None,
+    cancel_token: CancelToken | None = None,
+    on_progress: Callable[[int, int], bool | None] | None = None,
+) -> Path:
+    buf = ctypes.create_string_buffer(2048)
+    _cb_ref, cb_ptr = _make_progress_cb(on_progress)
+    c_tok = cancel_token._handle if cancel_token is not None else None
+    check(
+        lib().alf_runtime_ensure_server(
+            cstr_opt(version),
+            cstr_opt(cache_dir),
+            c_tok,
+            cb_ptr,
+            None,
+            buf,
+            len(buf),
+        )
+    )
+    return Path(buf.value.decode("utf-8"))
+
+
+async def aensure_llama_server(
+    version: str | None = None,
+    cache_dir: str | Path | None = None,
+    cancel_token: CancelToken | None = None,
+    on_progress: Callable[[int, int], bool | None] | None = None,
+) -> Path:
+    return await asyncio.to_thread(ensure_llama_server, version, cache_dir, cancel_token, on_progress)
+
+
+class ModelManager:
+    """Native model cache resolver and parallel HTTP downloader (sync + async)."""
+
+    def __init__(self, cache_dir: str | Path | None = None) -> None:
+        self._cache_dir = Path(cache_dir) if cache_dir is not None else None
+
+    @property
+    def cache_dir(self) -> Path:
+        if self._cache_dir is not None:
+            return self._cache_dir
+        buf = ctypes.create_string_buffer(2048)
+        check(lib().alf_model_default_cache_dir(buf, len(buf)))
+        return Path(buf.value.decode("utf-8"))
+
+    def resolve_cached(
+        self, kind: str, name_or_family: str, quant: str, *, verify: bool = False
+    ) -> Path:
+        buf = ctypes.create_string_buffer(2048)
+        check(
+            lib().alf_model_resolve_cached(
+                kind.encode("utf-8"),
+                name_or_family.encode("utf-8"),
+                quant.encode("utf-8"),
+                cstr_opt(self._cache_dir),
+                1 if verify else 0,
+                buf,
+                len(buf),
+            )
+        )
+        return Path(buf.value.decode("utf-8"))
+
+    def download(
+        self,
+        kind: str,
+        name_or_family: str,
+        quant: str,
+        *,
+        cancel_token: CancelToken | None = None,
+        on_progress: Callable[[int, int], bool | None] | None = None,
+    ) -> Path:
+        buf = ctypes.create_string_buffer(2048)
+        _cb_ref, cb_ptr = _make_progress_cb(on_progress)
+        c_tok = cancel_token._handle if cancel_token is not None else None
+        check(
+            lib().alf_model_download(
+                kind.encode("utf-8"),
+                name_or_family.encode("utf-8"),
+                quant.encode("utf-8"),
+                cstr_opt(self._cache_dir),
+                c_tok,
+                cb_ptr,
+                None,
+                buf,
+                len(buf),
+            )
+        )
+        return Path(buf.value.decode("utf-8"))
+
+    def delete(self, kind: str, name_or_family: str, quant: str) -> None:
+        check(
+            lib().alf_model_delete(
+                kind.encode("utf-8"),
+                name_or_family.encode("utf-8"),
+                quant.encode("utf-8"),
+                cstr_opt(self._cache_dir),
+            )
+        )
+
+    async def aresolve_cached(
+        self, kind: str, name_or_family: str, quant: str, *, verify: bool = False
+    ) -> Path:
+        return await asyncio.to_thread(self.resolve_cached, kind, name_or_family, quant, verify=verify)
+
+    async def adownload(
+        self,
+        kind: str,
+        name_or_family: str,
+        quant: str,
+        *,
+        cancel_token: CancelToken | None = None,
+        on_progress: Callable[[int, int], bool | None] | None = None,
+    ) -> Path:
+        return await asyncio.to_thread(
+            self.download, kind, name_or_family, quant, cancel_token=cancel_token, on_progress=on_progress
+        )
+
+    async def adelete(self, kind: str, name_or_family: str, quant: str) -> None:
+        await asyncio.to_thread(self.delete, kind, name_or_family, quant)

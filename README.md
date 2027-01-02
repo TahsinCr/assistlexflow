@@ -28,19 +28,19 @@ Agent Application  ──▶  AssistLexFlow (C++20 / C99 ABI)  ──▶  llama-
 | Auto-scaling & isolation | Cross-platform hardware probing (`hardware_profile()`), `ModelRegistry` recommendation, `plan_server_config()` (`--auto`), explicit override preservation, and Linux OOM child isolation (`setsid()`, `oom_score_adj = 900`). |
 | Native bindings & CLI | C99 public ABI (`alf_*`), C++20 umbrella header (`assistlexflow.hpp`), typed Python 3.10+ SDK (`assistlexflow`), Node.js 18+ N-API/ESM SDK with `.d.mts` types, and the `assistlexflow` CLI. |
 
-## Install AssistLexFlow 1.1.1
+## Install AssistLexFlow 2.0.0
 
 Default Python and Node.js packages install ready to run zero-config — platform wheels and `@tahsincr/assistlexflow-*` packages bundle `libassistlexflow`, `assistlexflow_node.node`, `assistlexflow` CLI, `llama-server`, and dynamic CPU + Vulkan (macOS Metal) backends:
 
 ```sh
 # Python (CPU + Vulkan on Linux/Windows, CPU + Metal on macOS)
-python -m pip install assistlexflow==1.1.1
+python -m pip install assistlexflow==2.0.0
 
 # Python with optional NVIDIA CUDA backend plugin (adds CUDA alongside CPU + Vulkan)
-python -m pip install "assistlexflow[cuda]==1.1.1"
+python -m pip install "assistlexflow[cuda]==2.0.0"
 
 # Node.js 18+ (automatically installs the matching @tahsincr/assistlexflow-* platform package)
-npm install assistlexflow@1.1.1
+npm install assistlexflow@2.0.0
 ```
 
 For manual/offline native archive extraction from [GitHub Releases][version-url] or source builds, set `ASSISTLEXFLOW_LIB` and `ASSISTLEXFLOW_NODE_ADDON`:
@@ -79,7 +79,7 @@ with alf.LocalServer(alf.ServerConfig(model="data/models/Qwen3.5-2B-Q4_K_S.gguf"
         print("Relay listening on", relay.base_url)
 ```
 
-**Node.js 18+ / TypeScript:**
+**Node.js 18+ / TypeScript (async-first N-API):**
 
 ```js
 import { capabilities, recommendModel, RequestOptimizer, RelayServer, LocalServer } from 'assistlexflow';
@@ -89,6 +89,11 @@ console.log(capabilities(), recommendModel());
 const opt = new RequestOptimizer({ compactAllToolJson: true, ensureCachePrompt: true, samplingProfile: 'balanced' });
 const { body, stats } = opt.optimize({ model: 'local', messages: [{ role: 'user', content: 'Hello' }] });
 opt.close();
+
+await using srv = new LocalServer({ model: 'data/models/Qwen3.5-2B-Q4_K_S.gguf', autoScale: true, autoProvisionServer: true });
+await srv.start();
+await srv.waitReady();
+console.log('Active backend:', srv.activeBackend);
 ```
 
 **C++20:**
@@ -136,15 +141,15 @@ AssistLexFlow is licensed under **GPL-3.0-only** ([LICENSE](LICENSE), [COPYRIGHT
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistlexflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistlexflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-url]: https://github.com/TahsinCr/assistlexflow/releases/tag/v1.1.1
+[version-url]: https://github.com/TahsinCr/assistlexflow/releases/tag/v2.0.0
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
 [pypi-shield]: https://img.shields.io/pypi/v/assistlexflow?style=for-the-badge&label=PyPI&logo=pypi&logoColor=white&color=3775A9
-[pypi-url]: https://pypi.org/project/assistlexflow/1.1.1/
+[pypi-url]: https://pypi.org/project/assistlexflow/2.0.0/
 [npm-shield]: https://img.shields.io/npm/v/assistlexflow?style=for-the-badge&label=npm&logo=npm&logoColor=white&color=CB3837
-[npm-url]: https://www.npmjs.com/package/assistlexflow/v/1.1.1
+[npm-url]: https://www.npmjs.com/package/assistlexflow/v/2.0.0
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge

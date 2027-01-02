@@ -101,7 +101,7 @@ ALF_TEST(model_manager_catalog_sha256_download_and_budgets) {
           "alf_model_default_cache_root failed");
     check(alf_model_default_cache_dir(cache_buf, sizeof(cache_buf)) == ALF_OK && cache_buf[0] != '\0',
           "alf_model_default_cache_dir failed");
-    check(alf_runtime_default_dir("1.1.1", rt_buf, sizeof(rt_buf)) == ALF_OK &&
+    check(alf_runtime_default_dir("2.0.0", rt_buf, sizeof(rt_buf)) == ALF_OK &&
           std::string(rt_buf).find("runtime") != std::string::npos,
           "alf_runtime_default_dir failed");
     check(std::filesystem::path(cache_buf).filename() == "models",

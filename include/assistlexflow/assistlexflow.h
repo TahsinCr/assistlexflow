@@ -22,7 +22,7 @@ extern "C" {
 #  define ALF_API
 #endif
 
-#define ALF_VERSION_STRING "1.1.1"
+#define ALF_VERSION_STRING "2.0.0"
 #define ALF_ABI_VERSION_MAJOR 2
 #define ALF_ABI_VERSION_MINOR 0
 #define ALF_ABI_VERSION_PATCH 0

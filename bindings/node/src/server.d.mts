@@ -1,3 +1,15 @@
+export type ServerState = 'stopped' | 'loading' | 'warm' | 'idle_unloaded' | 'failed';
+
+export interface ResourceUsage {
+  state: ServerState;
+  rssMb: number;
+  estimatedVramMb: number;
+  vramBudgetMb: number;
+  activeThreads: number;
+  vramBudgetIsAdvisory: boolean;
+  idleElapsedMs: number;
+}
+
 export interface ServerConfig {
   model: string;
   server?: string;
@@ -30,13 +42,19 @@ export interface ServerConfig {
 export class LocalServer {
   constructor(config: ServerConfig);
   readonly closed: boolean;
+  readonly state: ServerState;
   readonly port: number;
   readonly baseUrl: string;
   readonly activeBackend: string;
-  start(logFile?: string | null): void;
-  waitReady(timeoutMs?: number): boolean;
-  stop(gracefulTimeoutMs?: number): void;
+  start(logFile?: string | null): Promise<void>;
+  waitReady(timeoutMs?: number): Promise<boolean>;
+  stop(gracefulTimeoutMs?: number): Promise<void>;
+  unload(gracefulTimeoutMs?: number): Promise<void>;
+  ensureLoaded(timeoutMs?: number): Promise<void>;
+  switchModel(newConfig: ServerConfig, timeoutMs?: number): Promise<void>;
+  touchActivity(): void;
   isRunning(): boolean;
-  close(): void;
-  [Symbol.dispose](): void;
+  resourceUsage(): ResourceUsage;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }

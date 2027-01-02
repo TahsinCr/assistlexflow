@@ -442,7 +442,7 @@ std::filesystem::path default_model_cache_dir() {
 }
 
 std::filesystem::path default_runtime_dir(std::string_view version) {
-    const std::string ver = version.empty() ? std::string("1.1.1") : std::string(version);
+    const std::string ver = version.empty() ? std::string("2.0.0") : std::string(version);
     return default_cache_root() / "runtime" / safe_segment(ver);
 }
 
@@ -823,7 +823,7 @@ ModelManagerResult ensure_llama_server_runtime(
     if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
         return {ModelManagerError::Cancelled, "runtime download cancelled", {}};
     }
-    const std::string ver = version.empty() ? std::string("1.1.1") : std::string(version);
+    const std::string ver = version.empty() ? std::string("2.0.0") : std::string(version);
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
     const std::string pkg = "assistlexflow-win32-x64";
     const std::string bin_name = "llama-server.exe";

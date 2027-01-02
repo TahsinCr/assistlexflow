@@ -202,11 +202,11 @@ mod tests {
 
     #[test]
     fn metadata_and_url_match_version() {
-        assert_eq!(VERSION, "1.1.1");
+        assert_eq!(VERSION, "2.0.0");
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             assert_eq!(
                 npm_tarball_url().as_deref(),
-                Some("https://registry.npmjs.org/@tahsincr/assistlexflow-cuda-linux-x64/-/assistlexflow-cuda-linux-x64-1.1.1.tgz")
+                Some("https://registry.npmjs.org/@tahsincr/assistlexflow-cuda-linux-x64/-/assistlexflow-cuda-linux-x64-2.0.0.tgz")
             );
         }
         assert!(cache_dir().to_string_lossy().contains(VERSION));

@@ -324,6 +324,22 @@ impl ModelManager {
     }
 
     #[cfg(feature = "async")]
+    pub async fn resolve_cached_async(
+        &self,
+        kind: String,
+        name_or_family: String,
+        quant: String,
+        verify: bool,
+    ) -> Result<PathBuf> {
+        let mgr = self.clone();
+        tokio::task::spawn_blocking(move || {
+            mgr.resolve_cached_with_verify(&kind, &name_or_family, &quant, verify)
+        })
+        .await
+        .map_err(|e| Error::Runtime(format!("resolve_cached task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
     pub async fn download_async(
         &self,
         kind: String,
@@ -338,6 +354,57 @@ impl ModelManager {
         .await
         .map_err(|e| Error::Runtime(format!("download task join error: {e}")))?
     }
+
+    #[cfg(feature = "async")]
+    pub async fn download_async_with_progress<F>(
+        &self,
+        kind: String,
+        name_or_family: String,
+        quant: String,
+        cancel: Option<CancelToken>,
+        on_progress: F,
+    ) -> Result<PathBuf>
+    where
+        F: FnMut(u64, u64) -> bool + Send + 'static,
+    {
+        let mgr = self.clone();
+        tokio::task::spawn_blocking(move || {
+            mgr.download(&kind, &name_or_family, &quant, cancel.as_ref(), Some(on_progress))
+        })
+        .await
+        .map_err(|e| Error::Runtime(format!("download task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn delete_async(
+        &self,
+        kind: String,
+        name_or_family: String,
+        quant: String,
+    ) -> Result<()> {
+        let mgr = self.clone();
+        tokio::task::spawn_blocking(move || mgr.delete(&kind, &name_or_family, &quant))
+            .await
+            .map_err(|e| Error::Runtime(format!("delete task join error: {e}")))?
+    }
+}
+
+#[cfg(feature = "async")]
+pub async fn ensure_llama_server_async(
+    version: Option<String>,
+    cache_dir: Option<PathBuf>,
+    cancel: Option<CancelToken>,
+) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        ensure_llama_server::<fn(u64, u64) -> bool>(
+            version.as_deref(),
+            cache_dir.as_deref(),
+            cancel.as_ref(),
+            None,
+        )
+    })
+    .await
+    .map_err(|e| Error::Runtime(format!("ensure_llama_server task join error: {e}")))?
 }
 
 #[cfg(feature = "serde")]

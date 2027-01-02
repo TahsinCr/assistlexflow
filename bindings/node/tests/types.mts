@@ -38,15 +38,19 @@ opt.close();
 
 const relayCfg: RelayConfig = { upstream: 'http://127.0.0.1:8080', port: 0, optimization: optCfg };
 const relay = new RelayServer(relayCfg);
+const relayStartP: Promise<void> = relay.start();
 const stats: RelayStats = relay.stats();
-relay.close();
+const relayCloseP: Promise<void> = relay.close();
 
-const srvCfg: ServerConfig = { model: 'model.gguf', context: 65536, autoScale: true };
+const srvCfg: ServerConfig = { model: 'model.gguf', context: 65536, autoScale: true, autoProvisionServer: true };
 const srv = new LocalServer(srvCfg);
 const running: boolean = srv.isRunning();
-srv.close();
+const backend: string = srv.activeBackend;
+const srvStartP: Promise<void> = srv.start();
+const srvReadyP: Promise<boolean> = srv.waitReady();
+const srvCloseP: Promise<void> = srv.close();
 
-void [releaseVersion, code, hw, caps, rec, exact, optimized, stats, running];
+void [releaseVersion, code, hw, caps, rec, exact, optimized, stats, running, backend, relayStartP, relayCloseP, srvStartP, srvReadyP, srvCloseP];
 
 // @ts-expect-error SamplingProfile rejects unknown values at compile time.
 const badProfile: SamplingProfile = 'turbo';

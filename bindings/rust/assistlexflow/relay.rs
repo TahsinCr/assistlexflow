@@ -3,6 +3,7 @@ use crate::optimizer::OptimizationConfig;
 use crate::server::LocalServer;
 use crate::sys;
 use std::ffi::CString;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -33,14 +34,14 @@ impl RelayConfig {
 
 pub type RelayStats = sys::alf_relay_stats_t;
 
-pub struct RelayServer {
+struct RelayInner {
     ptr: *mut sys::alf_relay_t,
 }
 
-unsafe impl Send for RelayServer {}
-unsafe impl Sync for RelayServer {}
+unsafe impl Send for RelayInner {}
+unsafe impl Sync for RelayInner {}
 
-impl Drop for RelayServer {
+impl Drop for RelayInner {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             unsafe {
@@ -49,6 +50,11 @@ impl Drop for RelayServer {
             }
         }
     }
+}
+
+#[derive(Clone)]
+pub struct RelayServer {
+    inner: Arc<RelayInner>,
 }
 
 impl RelayServer {
@@ -69,23 +75,39 @@ impl RelayServer {
             unsafe { sys::alf_relay_create(&raw, &mut ptr) }
         })?;
         check_status(rc)?;
-        Ok(Self { ptr })
+        Ok(Self { inner: Arc::new(RelayInner { ptr }) })
     }
 
     pub fn attach_server(&self, server: &LocalServer) {
-        unsafe { sys::alf_relay_attach_server(self.ptr, server.ptr) };
+        unsafe { sys::alf_relay_attach_server(self.inner.ptr, server.as_raw()) };
     }
 
     pub fn start(&self) -> Result<()> {
-        check_status(unsafe { sys::alf_relay_start(self.ptr) })
+        check_status(unsafe { sys::alf_relay_start(self.inner.ptr) })
     }
 
     pub fn stop(&self) {
-        unsafe { sys::alf_relay_stop(self.ptr) };
+        unsafe { sys::alf_relay_stop(self.inner.ptr) };
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn start_async(&self) -> Result<()> {
+        let relay = self.clone();
+        tokio::task::spawn_blocking(move || relay.start())
+            .await
+            .map_err(|e| Error::Runtime(format!("relay start task join error: {e}")))?
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn stop_async(&self) -> Result<()> {
+        let relay = self.clone();
+        tokio::task::spawn_blocking(move || relay.stop())
+            .await
+            .map_err(|e| Error::Runtime(format!("relay stop task join error: {e}")))
     }
 
     pub fn port(&self) -> u16 {
-        unsafe { sys::alf_relay_port(self.ptr) }
+        unsafe { sys::alf_relay_port(self.inner.ptr) }
     }
 
     pub fn base_url(&self) -> String {
@@ -94,7 +116,7 @@ impl RelayServer {
 
     pub fn stats(&self) -> Result<RelayStats> {
         let mut s = RelayStats::default();
-        check_status(unsafe { sys::alf_relay_get_stats(self.ptr, &mut s) })?;
+        check_status(unsafe { sys::alf_relay_get_stats(self.inner.ptr, &mut s) })?;
         Ok(s)
     }
 }

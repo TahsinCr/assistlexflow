@@ -18,6 +18,8 @@ pub use models::{
     catalog_json, default_cache_dir, default_cache_root, default_runtime_dir, ensure_llama_server,
     verify_sha256, ModelCapabilities, ModelManager, ModelSpec,
 };
+#[cfg(feature = "async")]
+pub use models::ensure_llama_server_async;
 #[cfg(feature = "serde")]
 pub use models::parse_catalog;
 pub use optimizer::{OptimizationConfig, OptimizationStats, RequestOptimizer, SamplingProfile};
@@ -36,7 +38,7 @@ mod tests {
 
     #[test]
     fn runtime_version_hardware_and_catalog() {
-        assert_eq!(version(), "1.1.1");
+        assert_eq!(version(), "2.0.0");
         let hw = hardware_profile().expect("hardware_profile");
         assert!(hw.cpu_cores >= 1);
         let raw = catalog_json().expect("catalog_json");
@@ -449,5 +451,48 @@ mod tests {
         assert_eq!(accepts.load(Ordering::Relaxed), 2);
 
         handle.join().unwrap();
+    }
+
+    #[cfg(all(feature = "client", feature = "async"))]
+    #[tokio::test]
+    async fn async_client_stream_and_relay_lifecycle() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server_task = thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let _ = read_mock_http_req(&mut s);
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Async \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let _ = s.flush();
+        });
+
+        let relay = RelayServer::new(&RelayConfig::new(format!("http://{addr}"))).expect("relay");
+        relay.start_async().await.expect("relay start_async");
+        assert!(relay.port() > 0);
+
+        let client = Client::from_relay(&relay).expect("client");
+        let mut rx = client.generate_stream_async(
+            vec![ChatMessage::user("hello async")],
+            GenerateOptions::default(),
+        );
+        let mut text = String::new();
+        let mut saw_done = false;
+        while let Some(item) = rx.recv().await {
+            let chunk = item.expect("stream chunk");
+            text.push_str(&chunk.delta);
+            if chunk.done {
+                saw_done = true;
+            }
+        }
+        assert_eq!(text, "Async OK");
+        assert!(saw_done);
+
+        relay.stop_async().await.expect("relay stop_async");
+        server_task.join().unwrap();
     }
 }

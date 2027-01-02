@@ -4,14 +4,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [2.0.0] - 2027-01-02
+
 ### Added
 
 - Added `alf_server_active_backend()` / `LocalServerProcess::active_backend()` across C, C++, Rust (`LocalServer::active_backend`), Python (`LocalServer.active_backend`), and Node.js (`LocalServer.activeBackend`) to expose the resolved execution backend (`cuda`, `vulkan`, `metal`, `cpu`, etc.) after hardware planning.
 - Added `auto_provision_server` on `alf_server_config_t` / `LocalServerConfig` across C, C++, Rust (`ServerConfig::auto_provision_server`), Python, and Node.js so `LocalServer::start()` can automatically provision the version-matched `llama-server` runtime via `ensure_llama_server_runtime()` when enabled and no local binary is found.
+- Completed v2.0.0 sync + async SDK concurrency across Rust, Python, and Node.js:
+  - **Rust (`feature = "async"`):** Made `LocalServer` and `RelayServer` `Clone + Send + Sync` (`Arc`-backed) and added `LocalServer::{start,wait_ready,stop,unload,ensure_loaded,switch_model}_async`, `RelayServer::{start,stop}_async`, `Client::generate_stream_async` (bounded Tokio `mpsc` channel), `ModelManager::{resolve_cached,download_async_with_progress,delete}_async`, and `ensure_llama_server_async`.
+  - **Python 3.10+:** Added `LocalServer.{unload,ensure_loaded,switch_model,touch_activity,state,resource_usage}` + async counterparts (`astart`, `await_ready`, `astop`, `aunload`, `aensure_loaded`, `aswitch_model`, `aclose`, `async with`), `RelayServer.{attach_server,astart,astop,aclose,__aenter__,__aexit__}`, `CancelToken`, `ModelManager` (sync + `aresolve_cached`/`adownload`/`adelete`), `ensure_llama_server`/`aensure_llama_server`, `ResourceUsage`, and `ServerState`.
+  - **Node.js 18+ (async-only I/O & lifecycle):** Moved all blocking lifecycle and download operations (`LocalServer.{start,waitReady,stop,unload,ensureLoaded,switchModel,close}`, `RelayServer.{start,stop,close}`, `ModelManager.{resolveCached,download,delete}`, `ensureLlamaServer`) to libuv worker threads via `napi_create_async_work` returning `Promise`, added `CancelToken`, `Symbol.asyncDispose`, `LocalServer.{state,resourceUsage,touchActivity}`, and `RelayServer.attachServer`.
 
 ### Changed
 
-- Separated native ABI 2.0.0 from product 1.1.1. Rebuild native consumers for the new loader identity. Python, Rust and Node reject incompatible layouts before use.
+- Promoted product version and native ABI to `2.0.0` (`0x020000`). Rebuild native consumers for the new loader identity. Python, Rust and Node reject incompatible layouts before use.
 - Require complete default configs and caller-provided hardware and resource output sizes. Keep fixed statistics layouts and all C entry points.
 - Size optimized JSON output for the retained data and create relay workers when starting the relay.
 - Cached `probe_hardware()` (TTL-backed GPU detection with live OS RAM refresh and Linux DRM sysfs VRAM fallback), added optimal `plan_server_config()` `batch_size`/`ubatch_size`, CPU `flash_attn=auto`, multi-slot `kv_unified`, speculative `draft_n_max`, and `_libs` plugin detection (`src/system.cpp`).

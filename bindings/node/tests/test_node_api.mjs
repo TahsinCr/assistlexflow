@@ -7,15 +7,18 @@ import {
   abiVersion,
   capabilities,
   hardwareProfile,
+  CancelToken,
   DEFAULT_CATALOG,
+  ModelManager,
   ModelRegistry,
   recommendModel,
   RequestOptimizer,
   RelayServer,
+  LocalServer,
 } from '../src/index.mjs';
 
 test('runtime version and hardware profile', () => {
-  assert.equal(version(), '1.1.1');
+  assert.equal(version(), '2.0.0');
   assert.equal(abiVersion(), 0x020000);
   const hw = hardwareProfile();
   assert.ok(hw.cpuCores >= 1);
@@ -23,7 +26,7 @@ test('runtime version and hardware profile', () => {
   assert.ok(['cuda', 'metal', 'vulkan', 'cpu'].includes(hw.bestBackend));
 
   const caps = capabilities();
-  assert.equal(caps.version, '1.1.1');
+  assert.equal(caps.version, '2.0.0');
   assert.equal(caps.abiVersion, '2.0.0');
   assert.equal(caps.abiVersionCode, 0x020000);
 
@@ -127,7 +130,7 @@ test('relay roundtrip and stats', async () => {
   });
 
   try {
-    relay.start();
+    await relay.start();
     assert.ok(relay.port > 0);
     const resp = await fetch(`${relay.baseUrl}/chat/completions`, {
       method: 'POST',
@@ -143,9 +146,31 @@ test('relay roundtrip and stats', async () => {
     assert.equal(stats.requestsTotal, 1);
     assert.equal(stats.streamsAbortedRepetition, 0);
   } finally {
-    relay.close();
+    await relay.close();
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+test('async cancel token, model manager, and local server metadata', async () => {
+  const tok = new CancelToken();
+  assert.equal(tok.isCancelled, false);
+  tok.cancel();
+  assert.equal(tok.isCancelled, true);
+
+  const mgr = new ModelManager();
+  assert.ok(mgr.cacheDir.length > 0);
+  await assert.rejects(mgr.resolveCached('llm', 'qwen3.5-2b-mtp', 'q4_k_s'), /ALF_|not found|cache/i);
+  await assert.rejects(
+    mgr.download('llm', 'qwen3.5-2b-mtp', 'q4_k_s', { cancelToken: tok }),
+    /cancel/i,
+  );
+  tok.close();
+
+  const srv = new LocalServer({ model: 'dummy.gguf', device: 'none', autoProvisionServer: false });
+  assert.equal(srv.activeBackend, 'cpu');
+  assert.equal(srv.state, 'stopped');
+  assert.equal(srv.resourceUsage().state, 'stopped');
+  await srv.close();
 });
 
 test('native handles reject cross-type use and release once', async () => {

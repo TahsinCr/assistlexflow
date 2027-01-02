@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assistlexflow"
-version = "1.1.1"
+version = "2.0.0"
 description = "Typed Python SDK for the AssistLexFlow local LLM optimization, relay, and runtime library"
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -25,7 +25,7 @@ classifiers = [
 
 [project.optional-dependencies]
 cuda = [
-    "assistlexflow-cuda==1.1.1; sys_platform == 'linux' or sys_platform == 'win32'",
+    "assistlexflow-cuda==2.0.0; sys_platform == 'linux' or sys_platform == 'win32'",
     "nvidia-cublas-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
     "nvidia-cuda-runtime-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
 ]

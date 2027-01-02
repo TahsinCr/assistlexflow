@@ -1,4 +1,5 @@
 import type { OptimizationConfig } from './optimizer.mjs';
+import type { LocalServer } from './server.mjs';
 
 export interface RelayConfig {
   upstream?: string;
@@ -31,9 +32,10 @@ export class RelayServer {
   readonly closed: boolean;
   readonly port: number;
   readonly baseUrl: string;
-  start(): void;
-  stop(): void;
+  attachServer(server: LocalServer | null): void;
+  start(): Promise<void>;
+  stop(): Promise<void>;
   stats(): RelayStats;
-  close(): void;
-  [Symbol.dispose](): void;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }
