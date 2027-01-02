@@ -50,6 +50,7 @@ class LocalServer:
         c_cfg.mlock = int(bool(config.mlock))
         c_cfg.no_kv_offload = int(bool(config.no_kv_offload))
         c_cfg.oom_score_adj = -1001 if config.oom_score_adj is None else int(config.oom_score_adj)
+        c_cfg.auto_provision_server = int(bool(config.auto_provision_server))
 
         self._handle = c_void_p()
         check(lib().alf_server_create(byref(c_cfg), byref(self._handle)))
@@ -112,4 +113,13 @@ class LocalServer:
             return ""
         buf = ctypes.create_string_buffer(128)
         check(lib().alf_server_base_url(self._handle, buf, 128))
+        return buf.value.decode("utf-8")
+
+    @property
+    @serialized
+    def active_backend(self) -> str:
+        if not self._handle.value:
+            return ""
+        buf = ctypes.create_string_buffer(64)
+        check(lib().alf_server_active_backend(self._handle, buf, 64))
         return buf.value.decode("utf-8")

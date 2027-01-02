@@ -75,6 +75,31 @@ std::optional<std::filesystem::path> find_in_path(const std::string & binary_nam
     return std::nullopt;
 }
 
+std::string resolve_active_backend_label(const LocalServerConfig & cfg) {
+    if (cfg.device.has_value() && !cfg.device->empty()) {
+        const std::string dev = to_lower(*cfg.device);
+        if (dev == "none" || dev == "cpu") return "cpu";
+        if (dev.rfind("cuda", 0) == 0) return "cuda";
+        if (dev.rfind("mtl", 0) == 0 || dev.rfind("metal", 0) == 0) return "metal";
+        if (dev.rfind("vulkan", 0) == 0 || dev.rfind("vk", 0) == 0) return "vulkan";
+        if (dev.rfind("rocm", 0) == 0 || dev.rfind("hip", 0) == 0) return "rocm";
+        if (dev.rfind("sycl", 0) == 0) return "sycl";
+        return dev;
+    }
+    if (cfg.n_gpu_layers.has_value() && *cfg.n_gpu_layers == "0") {
+        return "cpu";
+    }
+    switch (cfg.backend) {
+        case ServerBackendMode::Cpu: return "cpu";
+        case ServerBackendMode::Cuda: return "cuda";
+        case ServerBackendMode::Metal: return "metal";
+        case ServerBackendMode::Vulkan: return "vulkan";
+        case ServerBackendMode::Gpu: return "gpu";
+        case ServerBackendMode::Auto:
+        default: return "auto";
+    }
+}
+
 }  // namespace
 
 std::uint16_t LocalServerConfig::allocate_ephemeral_loopback_port() {
@@ -361,7 +386,9 @@ std::vector<std::pair<std::string, std::string>> LocalServerConfig::filtered_env
     return env;
 }
 
-LocalServerProcess::LocalServerProcess(LocalServerConfig config) : config_(std::move(config)) {}
+LocalServerProcess::LocalServerProcess(LocalServerConfig config)
+    : config_(std::move(config)),
+      active_backend_(resolve_active_backend_label(config_)) {}
 
 LocalServerProcess::~LocalServerProcess() {
     stop_watchdog();
@@ -490,6 +517,7 @@ bool LocalServerProcess::switch_model(LocalServerConfig new_config, std::uint32_
     stop_watchdog();
     stop(5000);
     config_ = std::move(new_config);
+    active_backend_ = resolve_active_backend_label(config_);
     vram_estimate_valid_ = false;
     start(last_log_file_);
     return wait_ready(timeout_ms);
@@ -586,6 +614,33 @@ std::string LocalServerProcess::base_url() const {
     return "http://127.0.0.1:" + std::to_string(config_.port) + "/v1";
 }
 
+std::string LocalServerProcess::active_backend() const {
+    std::lock_guard lifecycle(mu_);
+    return active_backend_;
+}
+
+void LocalServerProcess::prepare_for_start() {
+    if (config_.auto_provision_server && !config_.server.has_value()) {
+        try {
+            (void)config_.resolve_server_binary();
+        } catch (const std::exception &) {
+            const auto res = ensure_llama_server_runtime();
+            if (!res.ok()) {
+                throw std::runtime_error(
+                    "failed to auto-provision llama-server: " + res.message);
+            }
+            config_.server = res.path;
+        }
+    }
+    if (config_.auto_scale) {
+        config_ = plan_server_config(probe_hardware(), std::move(config_));
+    }
+    active_backend_ = resolve_active_backend_label(config_);
+    if (config_.port == 0) {
+        config_.port = LocalServerConfig::allocate_ephemeral_loopback_port();
+    }
+}
+
 #ifndef _WIN32
 
 void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
@@ -593,12 +648,7 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
     if (handle_ > 0) {
         throw std::runtime_error("llama-server process already started");
     }
-    if (config_.auto_scale) {
-        config_ = plan_server_config(probe_hardware(), std::move(config_));
-    }
-    if (config_.port == 0) {
-        config_.port = LocalServerConfig::allocate_ephemeral_loopback_port();
-    }
+    prepare_for_start();
     const auto cmd = config_.build_command();
     const auto env_pairs = LocalServerConfig::filtered_environment();
 
@@ -805,12 +855,7 @@ void LocalServerProcess::start(std::optional<std::filesystem::path> log_file) {
     if (handle_ > 0) {
         throw std::runtime_error("llama-server process already started");
     }
-    if (config_.auto_scale) {
-        config_ = plan_server_config(probe_hardware(), std::move(config_));
-    }
-    if (config_.port == 0) {
-        config_.port = LocalServerConfig::allocate_ephemeral_loopback_port();
-    }
+    prepare_for_start();
     const auto cmd = config_.build_command();
     const auto env_pairs = LocalServerConfig::filtered_environment();
 

@@ -104,6 +104,11 @@ ALF_TEST(c_api_abi_hardware_and_server_config_defaults) {
     char ok_buf[64]{};
     ALF_CHECK_EQ(alf_server_base_url(srv, ok_buf, sizeof(ok_buf)), ALF_OK);
     ALF_CHECK_EQ(std::string(ok_buf), "http://127.0.0.1:8089/v1");
+    char be_small[2]{};
+    ALF_CHECK_EQ(alf_server_active_backend(srv, be_small, sizeof(be_small)), ALF_ERR_INVALID_ARG);
+    char be_buf[32]{};
+    ALF_CHECK_EQ(alf_server_active_backend(srv, be_buf, sizeof(be_buf)), ALF_OK);
+    ALF_CHECK(!std::string(be_buf).empty());
     alf_server_free(srv);
 }
 

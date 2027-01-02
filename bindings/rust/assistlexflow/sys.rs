@@ -183,6 +183,7 @@ pub struct alf_server_config_t {
     pub device_index: i32,
     pub backend: i32,
     pub idle_timeout_ms: u32,
+    pub auto_provision_server: c_int,
 }
 
 #[repr(C)]
@@ -266,6 +267,11 @@ extern "C" {
     pub fn alf_server_is_running(server: *mut alf_server_t) -> c_int;
     pub fn alf_server_port(server: *const alf_server_t) -> u16;
     pub fn alf_server_base_url(
+        server: *const alf_server_t,
+        out_buf: *mut c_char,
+        out_cap: usize,
+    ) -> alf_status_t;
+    pub fn alf_server_active_backend(
         server: *const alf_server_t,
         out_buf: *mut c_char,
         out_cap: usize,

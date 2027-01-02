@@ -137,3 +137,4 @@ class ServerConfig:
     mlock: bool = False
     no_kv_offload: bool = False
     oom_score_adj: int | None = 900
+    auto_provision_server: bool = False

@@ -45,6 +45,7 @@ pub struct ServerConfig {
     pub device_index: i32,
     pub backend: BackendMode,
     pub idle_timeout_ms: u32,
+    pub auto_provision_server: bool,
 }
 
 impl ServerConfig {
@@ -80,6 +81,7 @@ impl ServerConfig {
             device_index: -1,
             backend: BackendMode::Auto,
             idle_timeout_ms: 0,
+            auto_provision_server: false,
         }
     }
 
@@ -130,6 +132,11 @@ impl ServerConfig {
 
     pub fn auto_scale(mut self, enabled: bool) -> Self {
         self.auto_scale = enabled;
+        self
+    }
+
+    pub fn auto_provision_server(mut self, enabled: bool) -> Self {
+        self.auto_provision_server = enabled;
         self
     }
 
@@ -202,6 +209,7 @@ impl ServerConfig {
         raw.device_index = self.device_index;
         raw.backend = self.backend.to_raw();
         raw.idle_timeout_ms = self.idle_timeout_ms;
+        raw.auto_provision_server = if self.auto_provision_server { 1 } else { 0 };
 
         Ok(f(&raw))
     }
@@ -293,6 +301,16 @@ impl LocalServer {
         let mut buf = [0u8; 256];
         check_status(unsafe {
             sys::alf_server_base_url(self.ptr, buf.as_mut_ptr() as *mut _, buf.len())
+        })?;
+        Ok(unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    pub fn active_backend(&self) -> Result<String> {
+        let mut buf = [0u8; 64];
+        check_status(unsafe {
+            sys::alf_server_active_backend(self.ptr, buf.as_mut_ptr() as *mut _, buf.len())
         })?;
         Ok(unsafe { CStr::from_ptr(buf.as_ptr() as *const _) }
             .to_string_lossy()

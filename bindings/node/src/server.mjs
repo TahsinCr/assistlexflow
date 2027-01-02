@@ -37,6 +37,7 @@ export class LocalServer extends NativeHandle {
       mlock: Boolean(config.mlock),
       noKvOffload: Boolean(config.noKvOffload),
       oomScoreAdj: config.oomScoreAdj === null ? -1001 : (config.oomScoreAdj ?? 900),
+      autoProvisionServer: Boolean(config.autoProvisionServer),
     };
     super(native.serverCreate(encoded), native.close);
   }
@@ -67,5 +68,10 @@ export class LocalServer extends NativeHandle {
   get baseUrl() {
     if (this.closed) return '';
     return native.serverBaseUrl(this._h);
+  }
+
+  get activeBackend() {
+    if (this.closed) return '';
+    return native.serverActiveBackend(this._h);
   }
 }

@@ -4,6 +4,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Added `alf_server_active_backend()` / `LocalServerProcess::active_backend()` across C, C++, Rust (`LocalServer::active_backend`), Python (`LocalServer.active_backend`), and Node.js (`LocalServer.activeBackend`) to expose the resolved execution backend (`cuda`, `vulkan`, `metal`, `cpu`, etc.) after hardware planning.
+- Added `auto_provision_server` on `alf_server_config_t` / `LocalServerConfig` across C, C++, Rust (`ServerConfig::auto_provision_server`), Python, and Node.js so `LocalServer::start()` can automatically provision the version-matched `llama-server` runtime via `ensure_llama_server_runtime()` when enabled and no local binary is found.
+
 ### Changed
 
 - Separated native ABI 2.0.0 from product 1.1.1. Rebuild native consumers for the new loader identity. Python, Rust and Node reject incompatible layouts before use.

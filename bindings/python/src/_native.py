@@ -287,6 +287,7 @@ class AlfServerConfig(Structure):
         ("device_index", c_int32),
         ("backend", c_int32),
         ("idle_timeout_ms", c_uint32),
+        ("auto_provision_server", c_int),
     ]
 
 
@@ -393,6 +394,9 @@ def lib() -> CDLL:
 
     cdll.alf_server_base_url.argtypes = [c_void_p, ctypes.c_char_p, c_size_t]
     cdll.alf_server_base_url.restype = c_int
+
+    cdll.alf_server_active_backend.argtypes = [c_void_p, ctypes.c_char_p, c_size_t]
+    cdll.alf_server_active_backend.restype = c_int
 
     _LIB = cdll
     return cdll

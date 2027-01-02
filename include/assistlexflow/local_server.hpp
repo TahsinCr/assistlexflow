@@ -81,6 +81,7 @@ struct LocalServerConfig {
     std::int32_t device_index = -1;    // < 0 => auto
     ServerBackendMode backend = ServerBackendMode::Auto;
     std::uint32_t idle_timeout_ms = 0; // 0 => disabled; keep-warm / auto-unload timeout
+    bool auto_provision_server = false;
     std::vector<std::string> extra_args;
 
     [[nodiscard]] std::filesystem::path resolve_server_binary() const;
@@ -112,9 +113,11 @@ public:
     [[nodiscard]] std::uint16_t port() const noexcept { std::lock_guard lock(mu_); return config_.port; }
     [[nodiscard]] std::intptr_t native_pid() const noexcept { std::lock_guard lock(mu_); return handle_; }
     [[nodiscard]] std::string base_url() const;
+    [[nodiscard]] std::string active_backend() const;
     [[nodiscard]] std::string last_error_text() const;
 
 private:
+    void prepare_for_start();
     void start_watchdog();
     void stop_watchdog();
     std::uint64_t now_ms() const noexcept;
@@ -134,6 +137,7 @@ private:
     std::thread watchdog_;
     std::uint64_t cached_estimated_vram_mb_ = 0;
     bool vram_estimate_valid_ = false;
+    std::string active_backend_;
     std::string last_error_text_;
 };
 

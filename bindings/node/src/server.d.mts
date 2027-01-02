@@ -24,6 +24,7 @@ export interface ServerConfig {
   mlock?: boolean;
   noKvOffload?: boolean;
   oomScoreAdj?: number | null;
+  autoProvisionServer?: boolean;
 }
 
 export class LocalServer {
@@ -31,6 +32,7 @@ export class LocalServer {
   readonly closed: boolean;
   readonly port: number;
   readonly baseUrl: string;
+  readonly activeBackend: string;
   start(logFile?: string | null): void;
   waitReady(timeoutMs?: number): boolean;
   stop(gracefulTimeoutMs?: number): void;

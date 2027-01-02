@@ -332,3 +332,29 @@ ALF_TEST(local_server_fast_watchdog_teardown_and_resource_usage) {
     std::filesystem::remove_all(tmp);
 #endif
 }
+
+ALF_TEST(local_server_active_backend_reflects_device_and_mode) {
+    LocalServerConfig cpu_cfg;
+    cpu_cfg.model = "offline.gguf";
+    cpu_cfg.device = "none";
+    assistlexflow::LocalServerProcess cpu_srv(cpu_cfg);
+    ALF_CHECK_EQ(cpu_srv.active_backend(), "cpu");
+
+    LocalServerConfig vk_cfg;
+    vk_cfg.model = "offline.gguf";
+    vk_cfg.device = "Vulkan0";
+    assistlexflow::LocalServerProcess vk_srv(vk_cfg);
+    ALF_CHECK_EQ(vk_srv.active_backend(), "vulkan");
+
+    LocalServerConfig cuda_cfg;
+    cuda_cfg.model = "offline.gguf";
+    cuda_cfg.backend = assistlexflow::ServerBackendMode::Cuda;
+    assistlexflow::LocalServerProcess cuda_srv(cuda_cfg);
+    ALF_CHECK_EQ(cuda_srv.active_backend(), "cuda");
+
+    LocalServerConfig mtl_cfg;
+    mtl_cfg.model = "offline.gguf";
+    mtl_cfg.device = "MTL0";
+    assistlexflow::LocalServerProcess mtl_srv(mtl_cfg);
+    ALF_CHECK_EQ(mtl_srv.active_backend(), "metal");
+}

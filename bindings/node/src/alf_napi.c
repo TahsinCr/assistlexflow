@@ -507,6 +507,7 @@ static napi_value js_server_create(napi_env env, napi_callback_info info) {
     cfg.mlock = opt_bool(env, args[0], "mlock", false) ? 1 : 0;
     cfg.no_kv_offload = opt_bool(env, args[0], "noKvOffload", false) ? 1 : 0;
     cfg.oom_score_adj = opt_i32(env, args[0], "oomScoreAdj", 900);
+    cfg.auto_provision_server = opt_bool(env, args[0], "autoProvisionServer", false) ? 1 : 0;
 
     alf_server_t * srv = NULL;
     const alf_status_t st = alf_server_create(&cfg, &srv);
@@ -599,6 +600,19 @@ static napi_value js_server_base_url(napi_env env, napi_callback_info info) {
     return out;
 }
 
+static napi_value js_server_active_backend(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {NULL};
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    alf_server_t * srv = (alf_server_t *)unwrap_ptr(env, args[0], &server_tag, "Invalid server handle");
+    if (!srv) return NULL;
+    char buf[64];
+    if (!check_alf(env, alf_server_active_backend(srv, buf, sizeof(buf)))) return NULL;
+    napi_value out = NULL;
+    napi_create_string_utf8(env, buf, NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
 #define ALF_REG(NAME, FN) \
     do { \
         napi_value fn_val = NULL; \
@@ -629,6 +643,7 @@ static napi_value init_module(napi_env env, napi_value exports) {
     ALF_REG("serverIsRunning", js_server_is_running);
     ALF_REG("serverPort", js_server_port);
     ALF_REG("serverBaseUrl", js_server_base_url);
+    ALF_REG("serverActiveBackend", js_server_active_backend);
     return exports;
 }
 

@@ -185,6 +185,7 @@ assistlexflow::LocalServerConfig to_cpp_server(const alf_server_config_t & c) {
         default: out.backend = assistlexflow::ServerBackendMode::Auto; break;
     }
     out.idle_timeout_ms = c.idle_timeout_ms;
+    out.auto_provision_server = (c.auto_provision_server != 0);
     return out;
 }
 
@@ -366,6 +367,7 @@ alf_server_config_t alf_server_config_default(void) {
     cfg.device_index = -1;
     cfg.backend = ALF_BACKEND_AUTO;
     cfg.idle_timeout_ms = 0;
+    cfg.auto_provision_server = 0;
     return cfg;
 }
 
@@ -624,6 +626,23 @@ alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, si
         return ALF_ERR_INVALID_ARG;
     }
     std::memcpy(out_buf, tmp, static_cast<size_t>(n) + 1);
+    return ALF_OK;
+} catch (...) {
+    return current_error();
+}
+
+alf_status_t alf_server_active_backend(const alf_server_t * server, char * out_buf, size_t out_cap) try {
+    if (out_buf && out_cap) *out_buf = 0;
+    if (!server || !out_buf || out_cap == 0) {
+        set_error("server and valid output buffer are required", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    const std::string backend = server->impl->active_backend();
+    if (backend.size() + 1 > out_cap) {
+        set_error("output buffer too small", ALF_ERR_INVALID_ARG);
+        return ALF_ERR_INVALID_ARG;
+    }
+    std::memcpy(out_buf, backend.c_str(), backend.size() + 1);
     return ALF_OK;
 } catch (...) {
     return current_error();

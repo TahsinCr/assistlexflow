@@ -205,6 +205,7 @@ typedef struct alf_server_config_t {
     int32_t device_index;      /* < 0 => auto */
     int32_t backend;           /* alf_backend_mode_t (0 => AUTO) */
     uint32_t idle_timeout_ms;  /* 0 => disabled; keep-warm / auto-unload timeout */
+    int auto_provision_server; /* 0 => disabled; non-zero => auto-download llama-server if missing */
 } alf_server_config_t;
 
 typedef struct alf_resource_usage_t {
@@ -282,6 +283,7 @@ ALF_API void alf_server_free(alf_server_t * server);
 ALF_API int alf_server_is_running(alf_server_t * server);
 ALF_API uint16_t alf_server_port(const alf_server_t * server);
 ALF_API alf_status_t alf_server_base_url(const alf_server_t * server, char * out_buf, size_t out_cap);
+ALF_API alf_status_t alf_server_active_backend(const alf_server_t * server, char * out_buf, size_t out_cap);
 
 ALF_API alf_server_state_t alf_server_state(alf_server_t * server);
 ALF_API alf_status_t alf_server_switch_model(
